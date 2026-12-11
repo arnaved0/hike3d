@@ -143,8 +143,10 @@ async function openRegion(r, ctx) {
       st.trails = td.trails; st.peaks = td.peaks;
       if (ctx.mainTrail) {
         const k = ctx.mainTrail.name.toLowerCase();
+        let main = ctx.mainTrail;
+        for (const t of st.trails) if (t.name.toLowerCase() === k && t.km > main.km * 1.05) main = t;
         st.trails = st.trails.filter(t => t.name.toLowerCase() !== k);
-        st.trails.unshift({ ...ctx.mainTrail, id: 'main' });
+        st.trails.unshift({ ...main, id: 'main' });
         keepChecked.add('main');
       }
       if (ctx.peak) {

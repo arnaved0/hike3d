@@ -111,15 +111,35 @@ out geom;`;
   return trailsFrom(await overpass(q, signal));
 }
 
-// The whole trail behind a search result: the relation, or every way with that name nearby.
+// The whole trail behind a search result.
+// 1) a hiking route relation the way belongs to; 2) every connected way whose name contains the trail name.
+const nameMatch = (a, b) => { a = a.toLowerCase(); b = b.toLowerCase(); return a.includes(b) || b.includes(a); };
 export async function trailForResult(res, signal) {
-  const nm = res.name.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  let q;
-  if (res.osmType === 'relation') q = `[out:json][timeout:60];relation(${res.osmId});out geom;`;
-  else q = `[out:json][timeout:60];way(${res.osmId})->.a;(way(around.a:4000)["name"="${nm}"]["highway"];.a;);out geom;`;
-  const { trails } = trailsFrom(await overpass(q, signal));
-  const t = trails.find(x => x.name.toLowerCase() === res.name.toLowerCase()) || trails[0];
-  return t;
+  if (res.osmType === 'relation') {
+    const { trails } = trailsFrom(await overpass(`[out:json][timeout:60];relation(${res.osmId});out geom;`, signal));
+    return trails[0];
+  }
+  const rels = trailsFrom(await overpass(`[out:json][timeout:60];way(${res.osmId});rel(bw)["route"~"^(hiking|foot|walking)$"];out geom;`, signal))
+    .trails.filter(t => t.kind === 'Route' && nameMatch(t.name, res.name)).sort((a, b) => b.km - a.km);
+  if (rels.length) return rels[0];
+  // regex-safe name for Overpass: special characters become "any character"
+  const rx = res.name.replace(/[.*+?^${}()|[\]\\"\/]/g, '.');
+  const data = await overpass(`[out:json][timeout:90];way(${res.osmId})->.a;(way(around.a:10000)["highway"]["name"~"${rx}",i];.a;);out geom;`, signal);
+  const ways = data.elements.filter(e => e.type === 'way' && e.geometry);
+  // keep only ways connected (sharing any point) to the one that was searched
+  const key = p => p.lat.toFixed(7) + ',' + p.lon.toFixed(7);
+  const at = new Map();
+  ways.forEach((w, i) => w.geometry.forEach(p => { const k = key(p); if (!at.has(k)) at.set(k, []); at.get(k).push(i); }));
+  const seed = ways.findIndex(w => w.id === res.osmId);
+  const seen = new Set([seed < 0 ? 0 : seed]), queue = [...seen];
+  while (queue.length) {
+    const i = queue.pop();
+    for (const p of ways[i].geometry) for (const j of at.get(key(p))) if (!seen.has(j)) { seen.add(j); queue.push(j); }
+  }
+  const part = ways.filter((_, i) => seen.has(i));
+  const lines = chain(part.map(w => geom(w.geometry)));
+  const difficulty = part.map(w => w.tags?.sac_scale).find(Boolean) || '';
+  return { id: 'w' + res.osmId, name: res.name, kind: 'Trail', lines, difficulty, km: lines.reduce((s, l) => s + lineLength(l), 0) / 1000 };
 }
 
 export const SAC = { hiking: 'Easy hiking', mountain_hiking: 'Mountain hiking', demanding_mountain_hiking: 'Demanding', alpine_hiking: 'Alpine', demanding_alpine_hiking: 'Demanding alpine', difficult_alpine_hiking: 'Difficult alpine' };
