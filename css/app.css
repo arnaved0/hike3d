@@ -97,3 +97,10 @@ input[type=color]{width:36px;height:30px;border:0;padding:0;background:none;curs
   .tabs{display:flex}.tabs .dsk{display:none}
   #panes.split{grid-template-columns:minmax(0,1fr)}#panes.split #view3d{display:none}
 }
+
+/* editable area box */
+.rh{background:#fff;border:2px solid #e8202a;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+.rh-nwse{cursor:nwse-resize}.rh-nesw{cursor:nesw-resize}.rh-ns{cursor:ns-resize}.rh-ew{cursor:ew-resize}
+path.area-box{cursor:move}
+.drawing path.area-box{cursor:crosshair}
+.area-size{font-weight:700;font-size:14px}

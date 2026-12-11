@@ -30,9 +30,67 @@ L.control.layers(layers, null, { position: 'topright' }).addTo(map);
 L.control.scale({ imperial: false }).addTo(map);
 const regionLayer = L.layerGroup().addTo(map), trailLayer = L.layerGroup().addTo(map), markLayer = L.layerGroup().addTo(map);
 
+/* The area box: drag corners/edges to resize, drag inside to move. Reloads on release. */
+let box = null;
 function drawRegion(r) {
   regionLayer.clearLayers();
-  L.rectangle([[r.S, r.W], [r.N, r.E]], { color: '#e8202a', weight: 2, fillOpacity: 0.06, dashArray: '6 4', interactive: false }).addTo(regionLayer);
+  const rect = L.rectangle([[r.S, r.W], [r.N, r.E]], { color: '#e8202a', weight: 2, fillOpacity: 0.08, dashArray: '6 4', className: 'area-box' }).addTo(regionLayer);
+  rect.bindTooltip('', { permanent: false, direction: 'center', className: 'area-size' });
+  const cur = { ...r };
+  // handle: [which sides it moves, cursor]
+  const H = { nw: ['NW', 'nwse'], n: ['N', 'ns'], ne: ['NE', 'nesw'], e: ['E', 'ew'], se: ['SE', 'nwse'], s: ['S', 'ns'], sw: ['SW', 'nesw'], w: ['W', 'ew'] };
+  const spot = (k, b) => {
+    const la = k.includes('n') ? b.N : k.includes('s') ? b.S : (b.N + b.S) / 2;
+    const lo = k.includes('w') ? b.W : k.includes('e') ? b.E : (b.W + b.E) / 2;
+    return [la, lo];
+  };
+  const handles = {};
+  const sync = (skip) => {
+    rect.setBounds([[cur.S, cur.W], [cur.N, cur.E]]);
+    for (const k in handles) if (k !== skip) handles[k].setLatLng(spot(k, cur));
+    const [w, h] = regionSizeKm(cur);
+    rect.setTooltipContent(`${w.toFixed(1)} × ${h.toFixed(1)} km`);
+  };
+  const commit = () => {
+    rect.closeTooltip();
+    const n = { S: Math.min(cur.S, cur.N), N: Math.max(cur.S, cur.N), W: Math.min(cur.W, cur.E), E: Math.max(cur.W, cur.E) };
+    const [w, h] = regionSizeKm(n);
+    if (w < 0.3 || h < 0.3) { status('That area is too small.', true); drawRegion(st.region); return; }
+    openRegion(n, { ...st.ctx, keep: true, noFit: true });
+  };
+  for (const [k, [, c]] of Object.entries(H)) {
+    const m = L.marker(spot(k, cur), { draggable: true, keyboard: false, icon: L.divIcon({ className: 'rh rh-' + c, iconSize: [16, 16] }) }).addTo(regionLayer);
+    m.on('dragstart', () => rect.openTooltip());
+    m.on('drag', e => {
+      const { lat, lng } = e.target.getLatLng();
+      if (k.includes('n')) cur.N = lat; if (k.includes('s')) cur.S = lat;
+      if (k.includes('w')) cur.W = lng; if (k.includes('e')) cur.E = lng;
+      sync(k);
+    });
+    m.on('dragend', () => { sync(); commit(); });
+    handles[k] = m;
+  }
+  // move by dragging inside the box
+  rect.on('mousedown touchstart', e => {
+    if (drawing) return;
+    L.DomEvent.stop(e);
+    map.dragging.disable();
+    const start = e.latlng, s0 = { ...cur };
+    let moved = false;
+    rect.openTooltip();
+    const mv = ev => {
+      const dLa = ev.latlng.lat - start.lat, dLo = ev.latlng.lng - start.lng;
+      moved = moved || Math.abs(dLa) + Math.abs(dLo) > 0;
+      cur.S = s0.S + dLa; cur.N = s0.N + dLa; cur.W = s0.W + dLo; cur.E = s0.E + dLo; sync();
+    };
+    const up = () => {
+      map.off('mousemove', mv); map.off('mouseup', up); document.removeEventListener('mouseup', up); map.dragging.enable();
+      if (moved) commit(); else rect.closeTooltip();
+    };
+    map.on('mousemove', mv); map.on('mouseup', up); document.addEventListener('mouseup', up);
+  });
+  sync();
+  box = { rect, handles };
 }
 
 /* draw an area */
@@ -120,7 +178,8 @@ async function openRegion(r, ctx) {
   st.abort?.abort(); const ac = st.abort = new AbortController(); const id = ++st.loadId;
   const keepChecked = ctx.keep ? new Set(st.checked) : new Set();
   st.region = r; st.built = null; resetPrint();
-  drawRegion(r); map.fitBounds([[r.S, r.W], [r.N, r.E]], { padding: [20, 20] });
+  st.ctx = { peak: ctx.peak, mainTrail: ctx.mainTrail };
+  drawRegion(r); if (!ctx.noFit) map.fitBounds([[r.S, r.W], [r.N, r.E]], { padding: [20, 20] });
   showPlace(r, ctx);
   $('empty3d').hidden = true; busy('Loading terrain…');
   status('Loading terrain and trails…');
@@ -169,7 +228,7 @@ function showPlace(r, ctx) {
   const p = st.place || {};
   $('placeName').textContent = ctx.mainTrail ? ctx.mainTrail.name : p.name || 'Area';
   $('placeSub').textContent = ctx.mainTrail ? `Trail · ${ctx.mainTrail.km.toFixed(1)} km mapped` : p.kind === 'mountain' ? `Mountain${p.ele ? ' · ' + p.ele.toLocaleString() + ' m' : ''}` : p.kind === 'area' ? 'Area you drew' : (p.label || '').split(',').slice(1, 3).join(',').trim();
-  $('sizeField').hidden = p.kind !== 'mountain' || !!ctx.mainTrail;
+  $('sizeField').hidden = p.kind !== 'mountain' || !!ctx.mainTrail || !!ctx.noFit;
 }
 
 /* ---------- trails list ---------- */
