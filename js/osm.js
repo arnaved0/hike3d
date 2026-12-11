@@ -31,16 +31,34 @@ export async function search(q) {
 }
 const rank = r => ({ mountain: 0, trail: 1, park: 2, place: 3 })[r.kind];
 
-export async function overpass(q, signal) {
+// One request at a time (the public servers allow very few at once), with retries and mirrors.
+let queue = Promise.resolve();
+export function overpass(q, signal) {
+  const run = () => overpassNow(q, signal);
+  const p = queue.then(run, run);
+  queue = p.catch(() => {});
+  return p;
+}
+const sleep = (ms, signal) => new Promise((res, rej) => { const t = setTimeout(res, ms); signal?.addEventListener('abort', () => { clearTimeout(t); rej(new DOMException('aborted', 'AbortError')); }); });
+async function overpassNow(q, signal) {
   let last;
   for (const url of OVERPASS) {
-    try {
-      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal });
-      if (res.ok) return await res.json();
-      last = new Error('Trail server busy (' + res.status + ')');
-    } catch (e) { if (e.name === 'AbortError') throw e; last = e; }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal });
+        if (res.status === 429 || res.status === 504 || res.status === 503) { last = new Error(`trail server busy (${res.status})`); await sleep(2500 * (attempt + 1), signal); continue; }
+        if (!res.ok) { last = new Error(`trail server error (${res.status})`); break; }
+        const data = await res.json();
+        // Overpass reports timeouts and memory limits as a 200 with a "remark"
+        if (data.remark && /error|timed out|out of memory/i.test(data.remark)) { last = new Error('trail server: ' + data.remark.replace(/^runtime error:\s*/i, '').slice(0, 120)); break; }
+        return data;
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        last = new Error('trail server unreachable'); break;
+      }
+    }
   }
-  throw last || new Error('Trail server unreachable');
+  throw last || new Error('trail server unreachable');
 }
 
 const bb = r => `${r.S},${r.W},${r.N},${r.E}`;

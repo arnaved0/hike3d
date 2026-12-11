@@ -4,6 +4,7 @@ import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 
 const $ = id => document.getElementById(id);
+const nameMatchLoose = (a, b) => { a = a.toLowerCase(); b = b.toLowerCase(); return a.includes(b) || b.includes(a); };
 const L = window.L;
 const MAX_KM = 40;
 
@@ -157,9 +158,13 @@ async function pickResult(r) {
     status('Finding the whole trail…');
     try {
       const t = await trailForResult(r);
-      if (!t) throw new Error('Could not load that trail’s route.');
+      if (!t || !t.lines.length) throw new Error('no route geometry');
       openRegion(regionOfLines(t.lines), { mainTrail: t });
-    } catch (e) { status(e.message, true); }
+    } catch (e) {
+      // still show the area around the trail; the trail list may have it
+      openRegion(regionAround(r.lat, r.lon, 5), { wanted: r.name });
+      status(`Couldn’t load the whole trail (${e.message}). Showing the area around it.`, true);
+    }
   } else {
     let reg = r.bbox;
     const [w, h] = reg ? regionSizeKm(reg) : [0, 0];
@@ -197,7 +202,7 @@ async function openRegion(r, ctx) {
     $('viewBlk').hidden = false; $('printBlk').hidden = false;
     if (!st.imagery && st.look === 'satellite') status('Satellite imagery unavailable here, showing relief colours.');
     const td = await trailP; if (id !== st.loadId) return;
-    if (td.error) { status('Couldn’t load trails: ' + td.error.message + '. The terrain still works.', true); st.trails = []; st.peaks = []; }
+    if (td.error) { st.trails = []; st.peaks = []; st.trailError = td.error.message; status(''); }
     else {
       st.trails = td.trails; st.peaks = td.peaks;
       if (ctx.mainTrail) {
@@ -213,8 +218,10 @@ async function openRegion(r, ctx) {
         st.trails.forEach(t => t.dist = Math.min(...t.lines.map(l => distToLine(p, l))));
         st.trails.sort((a, b) => (a.id === 'unnamed') - (b.id === 'unnamed') || a.dist - b.dist);
       } else st.trails.sort((a, b) => (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0) || (a.id === 'unnamed') - (b.id === 'unnamed') || b.km - a.km);
+      if (ctx.wanted) { const w = st.trails.find(t => nameMatchLoose(t.name, ctx.wanted)); if (w) keepChecked.add(w.id); }
       st.checked = new Set([...keepChecked].filter(i => st.trails.some(t => t.id === i)));
-      status('');
+      st.trailError = null;
+      if (!ctx.wanted) status('');
     }
     renderTrails(ctx); refreshTrails(); refreshLabels(ctx);
   } catch (e) {
@@ -236,6 +243,13 @@ function renderTrails(ctx) {
   $('trailBlk').hidden = false;
   const n = st.trails.filter(t => t.id !== 'unnamed').length;
   $('trailCount').textContent = n ? `${n} found` : '';
+  if (st.trailError) {
+    $('trailHint').innerHTML = '';
+    const msg = document.createElement('span'); msg.textContent = 'Couldn’t load trails: ' + st.trailError + '. ';
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Try again'; b.className = 'retry';
+    b.onclick = () => openRegion(st.region, { ...st.ctx, keep: true, noFit: true });
+    $('trailHint').append(msg, b); $('trails').innerHTML = ''; return;
+  }
   $('trailHint').textContent = !st.trails.length ? 'No mapped trails in this area.' :
     ctx.peak ? 'Trails near the peak, closest first. Tick any you want highlighted.' : 'Tick the trails you want highlighted.';
   const ul = $('trails'); ul.innerHTML = '';
