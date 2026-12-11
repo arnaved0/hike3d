@@ -1,5 +1,6 @@
 // OpenStreetMap: place search (Nominatim) and trail data (Overpass).
 import { lineLength } from './geo.js';
+import { osmApiRegion } from './osmapi.js';
 
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
@@ -49,7 +50,7 @@ async function overpassNow(q, signal) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal });
-        if (res.status === 429 || res.status === 504 || res.status === 503) {
+        if ([429, 502, 503, 504].includes(res.status)) {
           why = res.status === 429 ? 'too many requests (429)' : `busy (${res.status})`;
           if (attempt < 2) { hooks.onRetry?.(`${host(url)} is busy, retrying…`); await sleep([3000, 8000][attempt], signal); }
           continue;
@@ -145,7 +146,20 @@ export async function trailsInRegion(r, signal) {
  way["highway"~"^(path|footway|track|bridleway|steps)$"](${bb(r)});
  node["natural"~"^(peak|volcano)$"]["name"](${bb(r)}););
 out geom(${bb(r)});`;
-  return trailsFrom(await overpass(q, signal));
+  try { return trailsFrom(await overpass(q, signal)); }
+  catch (e) {
+    if (e.name === 'AbortError') throw e;
+    hooks.onRetry?.('Trail servers are busy, using the OpenStreetMap backup…');
+    try {
+      const data = await osmApiRegion(r, signal, (d, n) => hooks.onRetry?.(`Loading trails from OpenStreetMap backup… ${d}/${n}`));
+      hooks.onRetry?.('');
+      return { ...trailsFrom(data), backup: true };
+    } catch (e2) {
+      if (e2.name === 'AbortError') throw e2;
+      hooks.onRetry?.('');
+      throw new Error(e.message + ' · ' + e2.message);
+    }
+  }
 }
 
 // The whole trail behind a search result.

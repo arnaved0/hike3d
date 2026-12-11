@@ -164,9 +164,11 @@ async function pickResult(r) {
       if (!t || !t.lines.length) throw new Error('no route geometry');
       openRegion(regionOfLines(t.lines), { mainTrail: t });
     } catch (e) {
-      // still show the area around the trail; the trail list may have it
-      openRegion(regionAround(r.lat, r.lon, 5), { wanted: r.name });
-      status(`Couldn’t load the whole trail (${e.message}). Showing the area around it.`, true);
+      // Overpass is down: show the area around the trail and tick every trail with that name
+      const g = r.geojson;
+      const coords = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : null;
+      const reg = coords ? regionOfLines(coords.map(l => l.map(([lo, la]) => [la, lo])), 0.6, 4) : regionAround(r.lat, r.lon, 5);
+      openRegion(reg, { wanted: r.name });
     }
   } else {
     let reg = r.bbox;
@@ -221,10 +223,15 @@ async function openRegion(r, ctx) {
         st.trails.forEach(t => t.dist = Math.min(...t.lines.map(l => distToLine(p, l))));
         st.trails.sort((a, b) => (a.id === 'unnamed') - (b.id === 'unnamed') || a.dist - b.dist);
       } else st.trails.sort((a, b) => (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0) || (a.id === 'unnamed') - (b.id === 'unnamed') || b.km - a.km);
-      if (ctx.wanted) { const w = st.trails.find(t => nameMatchLoose(t.name, ctx.wanted)); if (w) keepChecked.add(w.id); }
+      if (ctx.wanted) {
+        const hits = st.trails.filter(t => t.id !== 'unnamed' && nameMatchLoose(t.name, ctx.wanted));
+        hits.forEach(t => keepChecked.add(t.id));
+        status(hits.length ? `Ticked ${hits.length} trail section${hits.length > 1 ? 's' : ''} named like “${ctx.wanted}”.` : `Couldn’t find “${ctx.wanted}” in this area’s trails.`, !hits.length);
+      }
+      if (td.backup && !ctx.wanted) status('Trails loaded from the OpenStreetMap backup (main trail servers are busy).');
       st.checked = new Set([...keepChecked].filter(i => st.trails.some(t => t.id === i)));
       st.trailError = null;
-      if (!ctx.wanted) status('');
+      if (!ctx.wanted && !td.backup) status('');
     }
     renderTrails(ctx); refreshTrails(); refreshLabels(ctx);
   } catch (e) {
