@@ -145,3 +145,5 @@ path.area-box{cursor:move}
   .load{top:54px;right:auto;left:50%;transform:translateX(-50%)}
 }
 .vbar .seg button{flex:none}
+.linkbtn{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;margin-top:6px;border:1px solid var(--line);border-radius:6px;background:var(--soft);text-decoration:none;font-size:14px}
+.linkbtn:hover{background:#e9e9e5}

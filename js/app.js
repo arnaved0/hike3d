@@ -2,6 +2,8 @@ import { Viewer } from './viewer.js';
 import { search, trailsInRegion, trailForResult, SAC, hooks } from './osm.js';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
+import { decode, linkFor } from './polyline.js';
+const TRAILS_APP = location.hostname.endsWith('github.io') ? '/navigation/' : 'https://arnaved0.github.io/navigation/';
 
 const $ = id => document.getElementById(id);
 const L = window.L;
@@ -334,7 +336,22 @@ function hoverTrail(t) {
 }
 const hl = () => $('hlColor').value;
 const selectedTrails = () => st.trails.filter(t => st.checked.has(t.id));
+// "Open in Trails": the highlighted trail if there is one, otherwise the area
+function updateNavLink() {
+  const a = $('toNav'); if (!a || !st.region) return;
+  const sel = selectedTrails().sort((x, y) => (y.id === 'main') - (x.id === 'main') || y.km - x.km)[0];
+  if (sel) {
+    const lines = sel.lines.slice().sort((x, y) => y.length - x.length);
+    a.href = linkFor(TRAILS_APP, sel.name, lines[0]);
+    a.textContent = `Open ${sel.name} in Trails`;
+  } else {
+    const r = st.region;
+    a.href = `${TRAILS_APP}?bbox=${[r.S, r.W, r.N, r.E].map(v => v.toFixed(5)).join(',')}&name=${encodeURIComponent($('placeName').textContent || '')}`;
+    a.textContent = 'Find trails here in Trails';
+  }
+}
 function refreshTrails() {
+  updateNavLink();
   trailLayer.clearLayers();
   for (const t of st.trails) {
     const on = st.checked.has(t.id);
@@ -468,5 +485,25 @@ document.querySelectorAll('.exports button').forEach(b => b.onclick = async () =
   } catch (e) { prog.set('file', 'err', e.message); }
   finally { b.disabled = false; }
 });
+
+// links from the Trails app: ?name=…&route=<encoded polyline>, or ?bbox=S,W,N,E
+{
+  const q = new URLSearchParams(location.search);
+  try {
+    if (q.get('route')) {
+      const pts = decode(q.get('route'));
+      if (pts.length > 1) {
+        const name = q.get('name') || 'Shared route';
+        const km = pts.reduce((s, p, i) => i ? s + haversine(pts[i - 1], p) : 0, 0) / 1000;
+        st.place = { kind: 'trail', name };
+        openRegion(regionOfLines([pts]), { mainTrail: { id: 'main', name, kind: 'Trail', lines: [pts], km, difficulty: '' } });
+      }
+    } else if (q.get('bbox')) {
+      const [S, W, N, E] = q.get('bbox').split(',').map(Number);
+      if ([S, W, N, E].every(isFinite)) { st.place = { kind: 'area', name: q.get('name') || 'Area from Trails' }; openRegion({ S, W, N, E }, {}); }
+    }
+  } catch {}
+  if (q.has('route') || q.has('bbox')) history.replaceState(null, '', location.pathname);
+}
 
 window.hike3d = { st, viewer, map, openRegion, pickResult };
