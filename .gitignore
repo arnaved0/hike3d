@@ -1,0 +1,7 @@
+node_modules/
+test/dl_*
+test/out_*
+test/v/
+test/*.png
+test/*.log
+.DS_Store

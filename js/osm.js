@@ -1,0 +1,125 @@
+// OpenStreetMap: place search (Nominatim) and trail data (Overpass).
+import { lineLength } from './geo.js';
+
+const NOMINATIM = 'https://nominatim.openstreetmap.org';
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+
+const PEAK_TYPES = new Set(['peak', 'volcano', 'mountain_range', 'ridge', 'hill', 'saddle', 'mountain']);
+const TRAIL_TYPES = new Set(['path', 'footway', 'track', 'bridleway', 'steps', 'hiking', 'foot', 'walking']);
+
+export function kindOf(r) {
+  const c = r.category || r.class, t = r.type;
+  if (c === 'natural' && PEAK_TYPES.has(t)) return 'mountain';
+  if ((c === 'highway' && TRAIL_TYPES.has(t)) || (c === 'route' && TRAIL_TYPES.has(t))) return 'trail';
+  if (c === 'leisure' && t === 'park' || c === 'boundary' && (t === 'national_park' || t === 'protected_area')) return 'park';
+  return 'place';
+}
+
+export async function search(q) {
+  const u = `${NOMINATIM}/search?format=jsonv2&limit=12&polygon_geojson=1&extratags=1&q=${encodeURIComponent(q)}`;
+  const res = await fetch(u, { headers: { 'Accept-Language': 'en' } });
+  if (!res.ok) throw new Error('Search failed (' + res.status + ')');
+  const rows = await res.json();
+  return rows.map(r => ({
+    id: r.osm_type[0] + r.osm_id, osmType: r.osm_type, osmId: r.osm_id,
+    name: r.name || r.display_name.split(',')[0], label: r.display_name,
+    kind: kindOf(r), type: r.type, lat: +r.lat, lon: +r.lon,
+    ele: r.extratags?.ele ? Math.round(parseFloat(r.extratags.ele)) : null,
+    bbox: r.boundingbox ? { S: +r.boundingbox[0], N: +r.boundingbox[1], W: +r.boundingbox[2], E: +r.boundingbox[3] } : null,
+    geojson: r.geojson
+  })).sort((a, b) => rank(a) - rank(b));
+}
+const rank = r => ({ mountain: 0, trail: 1, park: 2, place: 3 })[r.kind];
+
+export async function overpass(q, signal) {
+  let last;
+  for (const url of OVERPASS) {
+    try {
+      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal });
+      if (res.ok) return await res.json();
+      last = new Error('Trail server busy (' + res.status + ')');
+    } catch (e) { if (e.name === 'AbortError') throw e; last = e; }
+  }
+  throw last || new Error('Trail server unreachable');
+}
+
+const bb = r => `${r.S},${r.W},${r.N},${r.E}`;
+const geom = g => g.map(p => [p.lat, p.lon]);
+
+// Join ways that share endpoints into longer lines
+function chain(lines) {
+  const key = p => p[0].toFixed(7) + ',' + p[1].toFixed(7);
+  const ends = new Map(), used = new Array(lines.length).fill(false);
+  const add = (k, i) => { if (!ends.has(k)) ends.set(k, []); ends.get(k).push(i); };
+  lines.forEach((l, i) => { add(key(l[0]), i); add(key(l[l.length - 1]), i); });
+  const next = k => (ends.get(k) || []).find(j => !used[j]);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    let cur = lines[i].slice();
+    for (const dir of [1, -1]) {
+      if (dir === -1) cur.reverse();
+      for (;;) {
+        const k = key(cur[cur.length - 1]), j = next(k);
+        if (j === undefined) break;
+        used[j] = true;
+        const l = lines[j];
+        cur = cur.concat((key(l[0]) === k ? l : l.slice().reverse()).slice(1));
+      }
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+// Turn an Overpass result into a list of trails: [{id, name, kind, lines, km, difficulty}]
+export function trailsFrom(data) {
+  const byName = new Map(), out = [], peaks = [];
+  const unnamed = [];
+  for (const el of data.elements) {
+    if (el.type === 'node' && el.tags?.name) { peaks.push({ name: el.tags.name, lat: el.lat, lon: el.lon, ele: el.tags.ele ? Math.round(parseFloat(el.tags.ele)) : null }); continue; }
+    if (el.type === 'relation') {
+      const lines = chain((el.members || []).filter(m => m.type === 'way' && m.geometry).map(m => geom(m.geometry)));
+      if (!lines.length) continue;
+      out.push({ id: 'r' + el.id, name: el.tags?.name || 'Unnamed route', kind: 'Route', lines, difficulty: el.tags?.sac_scale || '' });
+    } else if (el.type === 'way' && el.geometry) {
+      const n = el.tags?.name;
+      if (!n) { unnamed.push(geom(el.geometry)); continue; }
+      const k = n.toLowerCase();
+      if (!byName.has(k)) byName.set(k, { id: 'w' + el.id, name: n, kind: kindLabel(el.tags.highway), ways: [], difficulty: el.tags.sac_scale || '' });
+      const t = byName.get(k); t.ways.push(geom(el.geometry)); t.ids = (t.ids || []).concat(el.id);
+      if (!t.difficulty && el.tags.sac_scale) t.difficulty = el.tags.sac_scale;
+    }
+  }
+  for (const t of byName.values()) { t.lines = chain(t.ways); delete t.ways; out.push(t); }
+  if (unnamed.length) out.push({ id: 'unnamed', name: 'Unnamed paths & tracks', kind: 'Paths', lines: chain(unnamed), difficulty: '' });
+  for (const t of out) t.km = t.lines.reduce((s, l) => s + lineLength(l), 0) / 1000;
+  // same name as both a route and named paths: keep whichever covers more
+  const best = new Map();
+  for (const t of out) { const k = t.name.toLowerCase(); if (!best.has(k) || best.get(k).km < t.km) best.set(k, t); }
+  return { trails: out.filter(t => t.id === 'unnamed' || best.get(t.name.toLowerCase()) === t), peaks };
+}
+const kindLabel = h => ({ track: 'Track', footway: 'Footpath', path: 'Trail', bridleway: 'Bridleway', steps: 'Steps' })[h] || 'Trail';
+
+export async function trailsInRegion(r, signal) {
+  const q = `[out:json][timeout:90];
+(relation["route"~"^(hiking|foot|walking)$"](${bb(r)});
+ way["highway"~"^(path|footway|track|bridleway|steps)$"](${bb(r)});
+ node["natural"~"^(peak|volcano)$"]["name"](${bb(r)}););
+out geom;`;
+  return trailsFrom(await overpass(q, signal));
+}
+
+// The whole trail behind a search result: the relation, or every way with that name nearby.
+export async function trailForResult(res, signal) {
+  const nm = res.name.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  let q;
+  if (res.osmType === 'relation') q = `[out:json][timeout:60];relation(${res.osmId});out geom;`;
+  else q = `[out:json][timeout:60];way(${res.osmId})->.a;(way(around.a:4000)["name"="${nm}"]["highway"];.a;);out geom;`;
+  const { trails } = trailsFrom(await overpass(q, signal));
+  const t = trails.find(x => x.name.toLowerCase() === res.name.toLowerCase()) || trails[0];
+  return t;
+}
+
+export const SAC = { hiking: 'Easy hiking', mountain_hiking: 'Mountain hiking', demanding_mountain_hiking: 'Demanding', alpine_hiking: 'Alpine', demanding_alpine_hiking: 'Demanding alpine', difficult_alpine_hiking: 'Difficult alpine' };
