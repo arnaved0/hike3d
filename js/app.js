@@ -222,7 +222,10 @@ async function openRegion(r, ctx, continueProg) {
   const steps = [['terrain', 'Terrain', 'starting…'], ['imagery', 'Satellite image', 'waiting…'], ['trails', 'Trails', 'asking the trail server…']];
   if (continueProg && !$('load').hidden) { $('loadTitle').textContent = 'Loading area'; steps.forEach(s => prog.add(...s)); }
   else prog.start('Loading area', steps);
-  st.trailsLoading = true; st.trailError = null; st.trails = []; renderTrails();
+  st.trailsLoading = true; st.trailError = null; st.trails = [];
+  // a trail we already have (from a search or a link) is shown straight away; the rest of the area's trails load after
+  if (ctx.mainTrail) { st.trails = [{ ...ctx.mainTrail, id: 'main' }]; st.checked = new Set(['main']); }
+  renderTrails();
 
   const gridP = loadGrid(r, 360, (d, n) => { if (id === st.loadId) prog.set('terrain', 'run', `${Math.round(d / n * 100)}%`); }, ac.signal);
   const imgP = loadImagery(r, 2048, ac.signal);
@@ -306,7 +309,8 @@ function renderTrails() {
   const ul = $('trails'); ul.innerHTML = '';
   const n = st.trails.filter(t => t.id !== 'unnamed').length;
   $('trailCount').textContent = n ? `(${n})` : '';
-  if (st.trailsLoading) { $('trailHint').textContent = ''; ul.innerHTML = '<li class="wait"><span class="wait-ic"></span>Loading trails… this can take up to a minute when the trail servers are busy.</li>'; return; }
+  const waitRow = '<li class="wait"><span class="wait-ic"></span>Loading the other trails in this area… this can take up to a minute when the trail servers are busy.</li>';
+  if (st.trailsLoading && !st.trails.length) { $('trailHint').textContent = ''; ul.innerHTML = waitRow; return; }
   if (st.trailError) {
     $('trailHint').innerHTML = '';
     const msg = document.createElement('p'); msg.className = 'status err'; msg.textContent = 'Couldn’t load trails. The free trail servers are busy right now. ' + st.trailError;
@@ -326,6 +330,7 @@ function renderTrails() {
     li.onmouseenter = () => hoverTrail(t); li.onmouseleave = () => hoverTrail(null);
     ul.append(li);
   }
+  if (st.trailsLoading) ul.insertAdjacentHTML('beforeend', waitRow);
 }
 $('trailFilter').oninput = () => renderTrails();
 
