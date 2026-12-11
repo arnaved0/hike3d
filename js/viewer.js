@@ -64,9 +64,24 @@ export class Viewer {
       mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     }
     this.terrain = new THREE.Mesh(g, mat); this.world.add(this.terrain);
+    // side walls that follow the terrain edge, plus a bottom; no top face under the
+    // terrain, so flat water at sea level can't flicker against it
     const skirtH = (grid.maxElev - this.base) * 0.04 + this.Wm * 0.01;
-    const box = new THREE.Mesh(new THREE.BoxGeometry(this.Wm, skirtH, this.Dm), new THREE.MeshLambertMaterial({ color: 0x5b4c40 }));
-    box.position.y = -skirtH / 2 - 1; this.world.add(box);
+    const edge = [];
+    for (let c = 0; c < gw; c++) edge.push(c);                                   // north, west->east
+    for (let r = 1; r < gh; r++) edge.push(r * gw + gw - 1);                     // east, north->south
+    for (let c = gw - 2; c >= 0; c--) edge.push((gh - 1) * gw + c);              // south, east->west
+    for (let r = gh - 2; r >= 0; r--) edge.push(r * gw);                         // west, south->north
+    const wp = [], P2 = g.attributes.position;
+    for (let k = 0; k < edge.length - 1; k++) {
+      const a = edge[k], b = edge[k + 1];
+      const ax = P2.getX(a), az = P2.getZ(a), ay = P2.getY(a), bx = P2.getX(b), bz = P2.getZ(b), by = P2.getY(b);
+      wp.push(ax, ay, az, ax, -skirtH, az, bx, by, bz, bx, by, bz, ax, -skirtH, az, bx, -skirtH, bz);
+    }
+    const hw = this.Wm / 2, hd = this.Dm / 2;
+    wp.push(-hw, -skirtH, -hd, hw, -skirtH, -hd, hw, -skirtH, hd, -hw, -skirtH, -hd, hw, -skirtH, hd, -hw, -skirtH, hd);
+    const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); sg.computeVertexNormals();
+    this.world.add(new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: 0x5b4c40, side: THREE.DoubleSide })));
     this.setExag(exag);
     this.sun.position.set(-this.Wm, this.Wm * 1.2, -this.Dm * 0.6);
     this.showWorld(); if (refit) this.fit();
@@ -145,8 +160,8 @@ export class Viewer {
     this.ctl.target.set(0, H * 0.3, 0);
     const dir = top ? new THREE.Vector3(0, 1, 0.001) : new THREE.Vector3(-0.45, 0.62, 0.65).normalize();
     this.cam.position.copy(this.ctl.target).addScaledVector(dir, dist);
-    this.cam.near = S / 2000; this.cam.far = S * 20; this.cam.updateProjectionMatrix();
-    this.ctl.maxDistance = dist * 3; this.ctl.minDistance = S * 0.03;
+    this.cam.near = S / 300; this.cam.far = S * 12; this.cam.updateProjectionMatrix();
+    this.ctl.maxDistance = Math.min(dist * 3, S * 8); this.ctl.minDistance = S * 0.03;
     this.ctl.update();
   }
   showWorld() { this.mode = 'world'; this.world.visible = true; this.print.visible = false; }
