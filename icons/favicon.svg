@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#1e201f"/>
+  <!-- base slab of the printed model -->
+  <path d="M8 44 L32 54 L56 44 L56 49 L32 59 L8 49 Z" fill="#8a7a68"/>
+  <path d="M32 54 L56 44 L56 49 L32 59 Z" fill="#6e604f"/>
+  <!-- terrain -->
+  <path d="M8 44 L20 28 L26 33 L35 15 L45 30 L49 27 L56 44 L32 54 Z" fill="#ece8df"/>
+  <path d="M35 15 L45 30 L49 27 L56 44 L32 54 L38 34 Z" fill="#cfc8ba"/>
+  <!-- trail -->
+  <path d="M17 46 L23 40 L21 36 L28 33 L30 26 L35 17" fill="none" stroke="#d93b2b" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
