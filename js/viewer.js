@@ -32,7 +32,7 @@ export class Viewer {
   clearGroup(g) { for (const c of [...g.children]) { if (c === this.trailGroup) continue; g.remove(c); c.geometry?.dispose(); if (c.material) { c.material.map?.dispose(); c.material.dispose(); } } }
 
   // grid: {gw,gh,elev,cellM}; look: 'satellite'|'relief'|'plain'; imagery: canvas|null
-  setTerrain(grid, look, imagery, exag) {
+  setTerrain(grid, look, imagery, exag, refit = true) {
     this.clearGroup(this.world); this.clearGroup(this.trailGroup);
     this.grid = grid; this.exag = exag;
     const { gw, gh, elev, cellM } = grid;
@@ -69,7 +69,7 @@ export class Viewer {
     box.position.y = -skirtH / 2 - 1; this.world.add(box);
     this.setExag(exag);
     this.sun.position.set(-this.Wm, this.Wm * 1.2, -this.Dm * 0.6);
-    this.showWorld(); this.fit();
+    this.showWorld(); if (refit) this.fit();
   }
   hAt(c, r) {
     const { gw, gh, elev } = this.grid;
@@ -141,7 +141,7 @@ export class Viewer {
     const S = Math.max(W, D) || 1000;
     const H = this.mode === 'world' ? (this.grid.maxElev - this.base) * this.exag : this.pH;
     const v = this.cam.fov * Math.PI / 180, hf = 2 * Math.atan(Math.tan(v / 2) * this.cam.aspect);
-    const half = Math.min(v, hf) / 2, dist = (S * 0.6) / Math.tan(half);
+    const half = Math.min(v, hf) / 2, dist = (S * 0.72) / Math.tan(half);
     this.ctl.target.set(0, H * 0.3, 0);
     const dir = top ? new THREE.Vector3(0, 1, 0.001) : new THREE.Vector3(-0.45, 0.62, 0.65).normalize();
     this.cam.position.copy(this.ctl.target).addScaledVector(dir, dist);

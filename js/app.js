@@ -4,28 +4,66 @@ import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 
 const $ = id => document.getElementById(id);
-const nameMatchLoose = (a, b) => { a = a.toLowerCase(); b = b.toLowerCase(); return a.includes(b) || b.includes(a); };
 const L = window.L;
-
 const MAX_KM = 40;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const nameMatchLoose = (a, b) => { a = a.toLowerCase(); b = b.toLowerCase(); return a.includes(b) || b.includes(a); };
+const small = () => matchMedia('(max-width:860px)').matches;
 
 const st = {
-  region: null, place: null, grid: null, imagery: null,
-  trails: [], peaks: [], checked: new Set(),
+  region: null, place: null, ctx: {}, grid: null, imagery: null,
+  trails: [], peaks: [], checked: new Set(), trailsLoading: false, trailError: null,
   look: 'satellite', mode: 'terrain', loadId: 0, abort: null, built: null
 };
 
-/* ---------- status / busy ---------- */
 function status(msg, err) { const s = $('status'); s.textContent = msg || ''; s.classList.toggle('err', !!err); }
-function busy(msg) { $('busy').hidden = !msg; $('busyT').textContent = msg || ''; }
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-hooks.onRetry = msg => { if (msg) status(msg); };
+/* ---------- loading panel ----------
+   Lists each step (terrain, imagery, trails, …) with a spinner, detail text and elapsed time,
+   so a slow server never looks like a frozen page. */
+const prog = {
+  steps: [], t0: 0, timer: null, hideT: null,
+  start(title, steps) {
+    clearTimeout(this.hideT); clearInterval(this.timer); this.timer = null;
+    this.steps = steps.map(([k, label, detail]) => ({ k, label, state: 'run', detail: detail || '' }));
+    this.t0 = Date.now(); $('loadTitle').textContent = title; $('load').hidden = false; $('loadClose').hidden = true;
+    this.timer = setInterval(() => this.tick(), 500); this.render();
+  },
+  add(k, label, detail) {
+    clearTimeout(this.hideT); $('loadClose').hidden = true;
+    if (!this.timer) this.timer = setInterval(() => this.tick(), 500);
+    if (!this.steps.some(s => s.k === k)) { this.steps.push({ k, label, state: 'run', detail: detail || '' }); this.render(); }
+  },
+  set(k, state, detail) {
+    const s = this.steps.find(x => x.k === k); if (!s) return;
+    s.state = state; if (detail !== undefined) s.detail = detail; this.render();
+    if (this.steps.every(x => x.state !== 'run')) this.finish();
+  },
+  tick() { const sec = Math.round((Date.now() - this.t0) / 1000); $('loadTime').textContent = sec >= 2 ? sec + ' s' : ''; },
+  render() {
+    $('loadSteps').innerHTML = this.steps.map(s => `<li class="${s.state}"><span class="ic"></span><span class="lbl">${esc(s.label)}</span><span class="det">${esc(s.detail)}</span></li>`).join('');
+    $('load').querySelector('.bar').classList.toggle('done', this.steps.every(x => x.state !== 'run'));
+  },
+  finish() {
+    clearInterval(this.timer); this.timer = null; this.tick();
+    const bad = this.steps.some(s => s.state === 'err' || s.state === 'warn');
+    if (bad) $('loadClose').hidden = false;
+    else this.hideT = setTimeout(() => { $('load').hidden = true; }, 900);
+  },
+  hide() { clearInterval(this.timer); this.timer = null; clearTimeout(this.hideT); $('load').hidden = true; }
+};
+$('loadClose').onclick = () => prog.hide();
+// busy-server messages go to whichever trail step is running
+hooks.onRetry = msg => {
+  if (!msg) return;
+  const s = prog.steps.find(x => (x.k === 'trails' || x.k === 'find') && x.state === 'run');
+  if (s) prog.set(s.k, 'run', msg);
+};
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: true }).setView([49.4874, -123.1972], 11);
+const map = L.map('map', { zoomControl: true }).setView([49.4874, -123.1972], 10);
 const layers = {
-  'Topo': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: 'Map: © OpenStreetMap contributors, SRTM | style © OpenTopoMap (CC-BY-SA)' }),
+  'Topo': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)' }),
   'Streets': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }),
   'Satellite': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' })
 };
@@ -35,35 +73,28 @@ L.control.scale({ imperial: false }).addTo(map);
 const regionLayer = L.layerGroup().addTo(map), trailLayer = L.layerGroup().addTo(map), markLayer = L.layerGroup().addTo(map);
 
 /* The area box: drag corners/edges to resize, drag inside to move. Reloads on release. */
-let box = null;
 function drawRegion(r) {
   regionLayer.clearLayers();
-  const rect = L.rectangle([[r.S, r.W], [r.N, r.E]], { color: '#e8202a', weight: 2, fillOpacity: 0.08, dashArray: '6 4', className: 'area-box' }).addTo(regionLayer);
-  rect.bindTooltip('', { permanent: false, direction: 'center', className: 'area-size' });
+  const rect = L.rectangle([[r.S, r.W], [r.N, r.E]], { color: '#d93b2b', weight: 2, fillOpacity: 0.07, dashArray: '6 4', className: 'area-box' }).addTo(regionLayer);
+  rect.bindTooltip('', { direction: 'center', className: 'area-size' });
   const cur = { ...r };
-  // handle: [which sides it moves, cursor]
-  const H = { nw: ['NW', 'nwse'], n: ['N', 'ns'], ne: ['NE', 'nesw'], e: ['E', 'ew'], se: ['SE', 'nwse'], s: ['S', 'ns'], sw: ['SW', 'nesw'], w: ['W', 'ew'] };
-  const spot = (k, b) => {
-    const la = k.includes('n') ? b.N : k.includes('s') ? b.S : (b.N + b.S) / 2;
-    const lo = k.includes('w') ? b.W : k.includes('e') ? b.E : (b.W + b.E) / 2;
-    return [la, lo];
-  };
+  const H = { nw: 'nwse', n: 'ns', ne: 'nesw', e: 'ew', se: 'nwse', s: 'ns', sw: 'nesw', w: 'ew' };
+  const spot = (k, b) => [k.includes('n') ? b.N : k.includes('s') ? b.S : (b.N + b.S) / 2, k.includes('w') ? b.W : k.includes('e') ? b.E : (b.W + b.E) / 2];
   const handles = {};
-  const sync = (skip) => {
+  const sync = skip => {
     rect.setBounds([[cur.S, cur.W], [cur.N, cur.E]]);
     for (const k in handles) if (k !== skip) handles[k].setLatLng(spot(k, cur));
-    const [w, h] = regionSizeKm(cur);
-    rect.setTooltipContent(`${w.toFixed(1)} × ${h.toFixed(1)} km`);
+    const [w, h] = regionSizeKm(cur); rect.setTooltipContent(`${w.toFixed(1)} × ${h.toFixed(1)} km`);
   };
   const commit = () => {
     rect.closeTooltip();
     const n = { S: Math.min(cur.S, cur.N), N: Math.max(cur.S, cur.N), W: Math.min(cur.W, cur.E), E: Math.max(cur.W, cur.E) };
     const [w, h] = regionSizeKm(n);
     if (w < 0.3 || h < 0.3) { status('That area is too small.', true); drawRegion(st.region); return; }
-    openRegion(n, { ...st.ctx, keep: true, noFit: true });
+    openRegion(n, { ...st.ctx, keep: true, edited: true });
   };
-  for (const [k, [, c]] of Object.entries(H)) {
-    const m = L.marker(spot(k, cur), { draggable: true, keyboard: false, icon: L.divIcon({ className: 'rh rh-' + c, iconSize: [16, 16] }) }).addTo(regionLayer);
+  for (const [k, c] of Object.entries(H)) {
+    const m = L.marker(spot(k, cur), { draggable: true, keyboard: false, icon: L.divIcon({ className: 'rh rh-' + c, iconSize: small() ? [22, 22] : [14, 14] }) }).addTo(regionLayer);
     m.on('dragstart', () => rect.openTooltip());
     m.on('drag', e => {
       const { lat, lng } = e.target.getLatLng();
@@ -74,17 +105,13 @@ function drawRegion(r) {
     m.on('dragend', () => { sync(); commit(); });
     handles[k] = m;
   }
-  // move by dragging inside the box
-  rect.on('mousedown touchstart', e => {
+  rect.on('mousedown', e => {
     if (drawing) return;
-    L.DomEvent.stop(e);
-    map.dragging.disable();
-    const start = e.latlng, s0 = { ...cur };
-    let moved = false;
+    L.DomEvent.stop(e); map.dragging.disable();
+    const start = e.latlng, s0 = { ...cur }; let moved = false;
     rect.openTooltip();
     const mv = ev => {
-      const dLa = ev.latlng.lat - start.lat, dLo = ev.latlng.lng - start.lng;
-      moved = moved || Math.abs(dLa) + Math.abs(dLo) > 0;
+      const dLa = ev.latlng.lat - start.lat, dLo = ev.latlng.lng - start.lng; moved = true;
       cur.S = s0.S + dLa; cur.N = s0.N + dLa; cur.W = s0.W + dLo; cur.E = s0.E + dLo; sync();
     };
     const up = () => {
@@ -94,81 +121,81 @@ function drawRegion(r) {
     map.on('mousemove', mv); map.on('mouseup', up); document.addEventListener('mouseup', up);
   });
   sync();
-  box = { rect, handles };
 }
 
-/* draw an area */
-let drawing = false, drawStart = null, drawRect = null;
+/* draw a new area: drag on desktop, tap two corners on touch */
+let drawing = false, drawStart = null, drawRect = null, tapCorner = null;
 $('drawBtn').onclick = () => setDrawing(!drawing);
 function setDrawing(on) {
-  drawing = on; $('drawBtn').setAttribute('aria-pressed', on);
-  $('drawBtn').textContent = on ? 'Drag a box on the map… (click to cancel)' : 'Draw an area on the map';
+  drawing = on; tapCorner = null;
+  $('drawBtn').setAttribute('aria-pressed', on);
+  $('drawBtn').textContent = on ? 'Cancel' : 'Draw area';
   document.body.classList.toggle('drawing', on);
   on ? map.dragging.disable() : map.dragging.enable();
-  if (on) { showPane('map'); status('Press and drag on the map to mark the area.'); }
+  if (on) { showPane('map'); status(L.Browser.touch ? 'Tap one corner of the area, then the opposite corner.' : 'Drag a box on the map.'); }
+  else status('');
 }
-map.on('mousedown', e => { if (!drawing) return; drawStart = e.latlng; drawRect = L.rectangle([e.latlng, e.latlng], { color: '#e8202a', weight: 2 }).addTo(map); });
-map.on('mousemove', e => { if (drawing && drawStart) drawRect.setBounds([drawStart, e.latlng]); });
-map.on('mouseup', e => {
-  if (!drawing || !drawStart) return;
-  const b = L.latLngBounds(drawStart, e.latlng); map.removeLayer(drawRect); drawStart = null; setDrawing(false);
+const newArea = b => {
+  setDrawing(false);
   const r = { S: b.getSouth(), N: b.getNorth(), W: b.getWest(), E: b.getEast() };
   const [w, h] = regionSizeKm(r);
-  if (w < 0.3 || h < 0.3) { status('That box is too small. Drag a bigger one.', true); return; }
-  st.place = { kind: 'area', name: 'Custom area' };
-  showPane('split'); openRegion(r, {});
-});
-// touch: tap twice for corners
-let tapCorner = null;
+  if (w < 0.3 || h < 0.3) { status('That box is too small. Try a bigger one.', true); return; }
+  st.place = { kind: 'area', name: 'Custom area' }; markLayer.clearLayers();
+  openRegion(r, {});
+};
+map.on('mousedown', e => { if (!drawing || L.Browser.touch) return; drawStart = e.latlng; drawRect = L.rectangle([e.latlng, e.latlng], { color: '#d93b2b', weight: 2 }).addTo(map); });
+map.on('mousemove', e => { if (drawing && drawStart) drawRect.setBounds([drawStart, e.latlng]); });
+map.on('mouseup', e => { if (!drawing || !drawStart) return; const b = L.latLngBounds(drawStart, e.latlng); map.removeLayer(drawRect); drawStart = null; newArea(b); });
 map.on('click', e => {
   if (!drawing || !L.Browser.touch) return;
-  if (!tapCorner) { tapCorner = e.latlng; status('Now tap the opposite corner.'); return; }
-  const b = L.latLngBounds(tapCorner, e.latlng); tapCorner = null; setDrawing(false);
-  st.place = { kind: 'area', name: 'Custom area' };
-  showPane('split'); openRegion({ S: b.getSouth(), N: b.getNorth(), W: b.getWest(), E: b.getEast() }, {});
+  if (!tapCorner) { tapCorner = e.latlng; drawRect = L.circleMarker(e.latlng, { radius: 6, color: '#d93b2b' }).addTo(map); status('Now tap the opposite corner.'); return; }
+  map.removeLayer(drawRect); const b = L.latLngBounds(tapCorner, e.latlng); newArea(b);
 });
 
 /* ---------- search ---------- */
 $('searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('q').value.trim(); if (!q) return;
-  status('Searching…'); $('results').hidden = true;
+  $('q').blur(); $('results').hidden = true;
+  prog.start('Searching', [['search', 'Search', `“${q}”`]]);
   try {
     const res = await search(q);
-    if (!res.length) { status('Nothing found. Try adding a region, e.g. "Brunswick Mountain BC".', true); return; }
-    status('');
+    if (!res.length) { prog.set('search', 'err', 'Nothing found. Try adding a region, like “Black Tusk BC”.'); return; }
+    prog.set('search', 'ok', `${res.length} result${res.length > 1 ? 's' : ''}`);
     renderResults(res);
-  } catch (err) { status(err.message, true); }
+  } catch (err) { prog.set('search', 'err', err.message); }
 };
 const KIND = { mountain: 'Mountain', trail: 'Trail', park: 'Park', place: 'Place' };
 function renderResults(res) {
   const box = $('results'); box.hidden = false; box.innerHTML = '';
   for (const r of res) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'res';
-    b.innerHTML = `<i class="tag ${r.kind}">${KIND[r.kind]}</i><div><b>${esc(r.name)}${r.ele ? ' · ' + r.ele.toLocaleString() + ' m' : ''}</b><span>${esc(r.label)}</span></div>`;
+    b.innerHTML = `<span class="kind">${KIND[r.kind]}</span><div><b>${esc(r.name)}${r.ele ? ' · ' + r.ele.toLocaleString() + ' m' : ''}</b><span>${esc(r.label)}</span></div>`;
     b.onclick = () => { box.hidden = true; pickResult(r); };
     box.append(b);
   }
 }
+document.addEventListener('click', e => { if (!e.target.closest('#results, #searchForm')) $('results').hidden = true; });
 
 async function pickResult(r) {
-  st.place = r;
-  markLayer.clearLayers();
+  st.place = r; markLayer.clearLayers();
   if (r.kind === 'mountain') {
-    L.circleMarker([r.lat, r.lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#173027', fillOpacity: 1 }).addTo(markLayer).bindTooltip(r.name, { permanent: true, direction: 'top', offset: [0, -6] });
+    L.circleMarker([r.lat, r.lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#1e201f', fillOpacity: 1 }).addTo(markLayer);
     openRegion(regionAround(r.lat, r.lon, +$('areaKm').value), { peak: r });
   } else if (r.kind === 'trail') {
-    status('Finding the whole trail…');
+    prog.start(`Loading ${r.name}`, [['find', 'Trail route', 'finding every section…']]);
     try {
       const t = await trailForResult(r);
-      if (!t || !t.lines.length) throw new Error('no route geometry');
-      openRegion(regionOfLines(t.lines), { mainTrail: t });
+      if (!t || !t.lines.length) throw new Error('no route found');
+      prog.set('find', 'ok', `${t.km.toFixed(1)} km`);
+      openRegion(regionOfLines(t.lines), { mainTrail: t }, true);
     } catch (e) {
-      // Overpass is down: show the area around the trail and tick every trail with that name
+      // trail servers down: open the area around it and tick trails with that name
+      prog.set('find', 'warn', 'trail servers busy, showing the area around it');
       const g = r.geojson;
       const coords = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : null;
       const reg = coords ? regionOfLines(coords.map(l => l.map(([lo, la]) => [la, lo])), 0.6, 4) : regionAround(r.lat, r.lon, 5);
-      openRegion(reg, { wanted: r.name });
+      openRegion(reg, { wanted: r.name }, true);
     }
   } else {
     let reg = r.bbox;
@@ -177,97 +204,120 @@ async function pickResult(r) {
     openRegion(reg, {});
   }
 }
-
 $('areaKm').oninput = e => { $('areaKmV').textContent = e.target.value + ' km'; };
 $('areaKm').onchange = () => { if (st.place?.kind === 'mountain') openRegion(regionAround(st.place.lat, st.place.lon, +$('areaKm').value), { peak: st.place, keep: true }); };
 
-/* ---------- open a region: terrain + trails ---------- */
-async function openRegion(r, ctx) {
+/* ---------- open an area: terrain, imagery and trails, each shown in the loading panel ---------- */
+async function openRegion(r, ctx, continueProg) {
   const [w, h] = regionSizeKm(r);
   if (w > MAX_KM || h > MAX_KM) { status(`That area is ${w.toFixed(0)} × ${h.toFixed(0)} km. Keep it under ${MAX_KM} km a side.`, true); return; }
   st.abort?.abort(); const ac = st.abort = new AbortController(); const id = ++st.loadId;
-  const keepChecked = ctx.keep ? new Set(st.checked) : new Set();
-  st.region = r; st.built = null; resetPrint();
-  st.ctx = { peak: ctx.peak, mainTrail: ctx.mainTrail };
-  drawRegion(r); if (!ctx.noFit) map.fitBounds([[r.S, r.W], [r.N, r.E]], { padding: [20, 20] });
-  showPlace(r, ctx);
-  $('empty3d').hidden = true; busy('Loading terrain…');
-  status('Loading terrain and trails…');
-  const prog = (d, n) => { if (id === st.loadId) busy(`Loading terrain… ${Math.round(d / n * 100)}%`); };
-  const gridP = loadGrid(r, 360, prog, ac.signal);
+  const keep = ctx.keep ? new Set(st.checked) : new Set();
+  st.region = r; st.ctx = { peak: ctx.peak, mainTrail: ctx.mainTrail };
+  resetPrint(); status('');
+  drawRegion(r); if (!ctx.edited) map.fitBounds([[r.S, r.W], [r.N, r.E]], { padding: [20, 20] });
+  showPlace(ctx);
+  const steps = [['terrain', 'Terrain', 'starting…'], ['imagery', 'Satellite image', 'waiting…'], ['trails', 'Trails', 'asking the trail server…']];
+  if (continueProg && !$('load').hidden) { $('loadTitle').textContent = 'Loading area'; steps.forEach(s => prog.add(...s)); }
+  else prog.start('Loading area', steps);
+  st.trailsLoading = true; st.trailError = null; st.trails = []; renderTrails();
+
+  const gridP = loadGrid(r, 360, (d, n) => { if (id === st.loadId) prog.set('terrain', 'run', `${Math.round(d / n * 100)}%`); }, ac.signal);
   const imgP = loadImagery(r, 2048, ac.signal);
   const trailP = trailsInRegion(r, ac.signal).catch(e => { if (e.name === 'AbortError') throw e; return { error: e }; });
+
+  // terrain first; show it right away in relief, swap in imagery when it arrives
   try {
     const grid = await gridP; if (id !== st.loadId) return;
-    st.grid = grid; busy('Loading imagery…');
-    st.imagery = await imgP; if (id !== st.loadId) return;
-    viewer.setTerrain(grid, st.look === 'satellite' && !st.imagery ? 'relief' : st.look, st.imagery, +$('exag').value);
-    busy('');
+    st.grid = grid; st.imagery = null;
+    prog.set('terrain', 'ok', `${w.toFixed(1)} × ${h.toFixed(1)} km`);
+    $('empty3d').hidden = true;
+    viewer.setTerrain(grid, st.look === 'satellite' ? 'relief' : st.look, null, +$('exag').value);
     $('regionInfo').textContent = `${w.toFixed(1)} × ${h.toFixed(1)} km · ${Math.round(Math.max(0, grid.minElev))}–${Math.round(grid.maxElev)} m`;
-    $('viewBlk').hidden = false; $('printBlk').hidden = false;
-    if (!st.imagery && st.look === 'satellite') status('Satellite imagery unavailable here, showing relief colours.');
-    const td = await trailP; if (id !== st.loadId) return;
-    if (td.error) { st.trails = []; st.peaks = []; st.trailError = td.error.message; status(''); }
-    else {
-      st.trails = td.trails; st.peaks = td.peaks;
-      if (ctx.mainTrail) {
-        const k = ctx.mainTrail.name.toLowerCase();
-        let main = ctx.mainTrail;
-        for (const t of st.trails) if (t.name.toLowerCase() === k && t.km > main.km * 1.05) main = t;
-        st.trails = st.trails.filter(t => t.name.toLowerCase() !== k);
-        st.trails.unshift({ ...main, id: 'main' });
-        keepChecked.add('main');
-      }
-      if (ctx.peak) {
-        const p = [ctx.peak.lat, ctx.peak.lon];
-        st.trails.forEach(t => t.dist = Math.min(...t.lines.map(l => distToLine(p, l))));
-        st.trails.sort((a, b) => (a.id === 'unnamed') - (b.id === 'unnamed') || a.dist - b.dist);
-      } else st.trails.sort((a, b) => (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0) || (a.id === 'unnamed') - (b.id === 'unnamed') || b.km - a.km);
-      if (ctx.wanted) {
-        const hits = st.trails.filter(t => t.id !== 'unnamed' && nameMatchLoose(t.name, ctx.wanted));
-        hits.forEach(t => keepChecked.add(t.id));
-        status(hits.length ? `Ticked ${hits.length} trail section${hits.length > 1 ? 's' : ''} named like “${ctx.wanted}”.` : `Couldn’t find “${ctx.wanted}” in this area’s trails.`, !hits.length);
-      }
-      if (td.backup && !ctx.wanted) status('Trails loaded from the OpenStreetMap backup (main trail servers are busy).');
-      st.checked = new Set([...keepChecked].filter(i => st.trails.some(t => t.id === i)));
-      st.trailError = null;
-      if (!ctx.wanted && !td.backup) status('');
-    }
-    renderTrails(ctx); refreshTrails(); refreshLabels(ctx);
+    $('ptabs').hidden = false; showTab(curTab);
+    refreshTrails(); refreshLabels();
+    if (small()) showPane('3d');
   } catch (e) {
     if (e.name === 'AbortError') return;
-    busy(''); status('Couldn’t load this area: ' + e.message, true);
+    prog.set('terrain', 'err', e.message); prog.set('imagery', 'err', 'skipped'); prog.set('trails', 'err', 'skipped');
+    return;
   }
+  imgP.then(img => {
+    if (id !== st.loadId) return;
+    st.imagery = img;
+    prog.set('imagery', img ? 'ok' : 'warn', img ? 'done' : 'not available, showing relief');
+    if (img && st.look === 'satellite') { viewer.setTerrain(st.grid, 'satellite', img, +$('exag').value, false); refreshTrails(); refreshLabels(); }
+  }).catch(e => { if (e.name !== 'AbortError' && id === st.loadId) prog.set('imagery', 'warn', 'not available'); });
+
+  let td;
+  try { td = await trailP; } catch { return; }
+  if (id !== st.loadId) return;
+  st.trailsLoading = false;
+  if (td.error) {
+    st.trailError = td.error.message; st.peaks = [];
+    prog.set('trails', 'err', 'trail servers are busy. Try again in a minute.');
+  } else {
+    st.trails = td.trails; st.peaks = td.peaks;
+    if (ctx.mainTrail) {
+      const k = ctx.mainTrail.name.toLowerCase(); let main = ctx.mainTrail;
+      for (const t of st.trails) if (t.name.toLowerCase() === k && t.km > main.km * 1.05) main = t;
+      st.trails = st.trails.filter(t => t.name.toLowerCase() !== k);
+      st.trails.unshift({ ...main, id: 'main' }); keep.add('main');
+    }
+    if (ctx.peak) {
+      const p = [ctx.peak.lat, ctx.peak.lon];
+      st.trails.forEach(t => t.dist = Math.min(...t.lines.map(l => distToLine(p, l))));
+      st.trails.sort((a, b) => (a.id === 'unnamed') - (b.id === 'unnamed') || a.dist - b.dist);
+    } else st.trails.sort((a, b) => (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0) || (a.id === 'unnamed') - (b.id === 'unnamed') || b.km - a.km);
+    let note = '';
+    if (ctx.wanted) {
+      const hits = st.trails.filter(t => t.id !== 'unnamed' && nameMatchLoose(t.name, ctx.wanted));
+      hits.forEach(t => keep.add(t.id));
+      note = hits.length ? `, ticked ${hits.length} named like “${ctx.wanted}”` : `, none named “${ctx.wanted}”`;
+    }
+    st.checked = new Set([...keep].filter(i => st.trails.some(t => t.id === i)));
+    const n = st.trails.filter(t => t.id !== 'unnamed').length;
+    prog.set('trails', 'ok', `${n} found${td.backup ? ' (backup server)' : ''}${note}`);
+  }
+  renderTrails(); refreshTrails(); refreshLabels();
 }
 
-function showPlace(r, ctx) {
-  $('placeBlk').hidden = false;
+function showPlace(ctx) {
+  $('intro').hidden = true; $('placeBlk').hidden = false;
   const p = st.place || {};
   $('placeName').textContent = ctx.mainTrail ? ctx.mainTrail.name : p.name || 'Area';
-  $('placeSub').textContent = ctx.mainTrail ? `Trail · ${ctx.mainTrail.km.toFixed(1)} km mapped` : p.kind === 'mountain' ? `Mountain${p.ele ? ' · ' + p.ele.toLocaleString() + ' m' : ''}` : p.kind === 'area' ? 'Area you drew' : (p.label || '').split(',').slice(1, 3).join(',').trim();
-  $('sizeField').hidden = p.kind !== 'mountain' || !!ctx.mainTrail || !!ctx.noFit;
+  $('placeSub').textContent = ctx.mainTrail ? `Trail · ${ctx.mainTrail.km.toFixed(1)} km` : p.kind === 'mountain' ? `Mountain${p.ele ? ' · ' + p.ele.toLocaleString() + ' m' : ''}` : p.kind === 'area' ? 'Area you drew' : (p.label || '').split(',').slice(1, 3).join(',').trim();
+  $('sizeField').hidden = p.kind !== 'mountain' || !!ctx.mainTrail || !!ctx.edited;
 }
 
+/* ---------- panel tabs ---------- */
+let curTab = 'trails';
+function showTab(v) {
+  curTab = v;
+  document.querySelectorAll('#ptabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
+  $('tab-trails').hidden = v !== 'trails'; $('tab-print').hidden = v !== 'print';
+}
+document.querySelectorAll('#ptabs button').forEach(b => b.onclick = () => showTab(b.dataset.v));
+
 /* ---------- trails list ---------- */
-function renderTrails(ctx) {
-  $('trailBlk').hidden = false;
+function renderTrails() {
+  const ul = $('trails'); ul.innerHTML = '';
   const n = st.trails.filter(t => t.id !== 'unnamed').length;
-  $('trailCount').textContent = n ? `${n} found` : '';
+  $('trailCount').textContent = n ? `(${n})` : '';
+  if (st.trailsLoading) { $('trailHint').textContent = ''; ul.innerHTML = '<li class="wait"><span class="wait-ic"></span>Loading trails… this can take up to a minute when the trail servers are busy.</li>'; return; }
   if (st.trailError) {
     $('trailHint').innerHTML = '';
-    const msg = document.createElement('span'); msg.textContent = 'Couldn’t load trails: ' + st.trailError + '. ';
+    const msg = document.createElement('p'); msg.className = 'status err'; msg.textContent = 'Couldn’t load trails. The free trail servers are busy right now. ' + st.trailError;
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Try again'; b.className = 'retry';
-    b.onclick = () => openRegion(st.region, { ...st.ctx, keep: true, noFit: true });
-    $('trailHint').append(msg, b); $('trails').innerHTML = ''; return;
+    b.onclick = () => openRegion(st.region, { ...st.ctx, keep: true, edited: true });
+    $('trailHint').append(msg, b); return;
   }
-  $('trailHint').textContent = !st.trails.length ? 'No mapped trails in this area.' :
-    ctx.peak ? 'Trails near the peak, closest first. Tick any you want highlighted.' : 'Tick the trails you want highlighted.';
-  const ul = $('trails'); ul.innerHTML = '';
+  $('trailHint').textContent = !st.trails.length ? 'No mapped trails in this area.' : st.ctx.peak ? 'Closest to the peak first. Tick the ones to highlight.' : 'Tick the trails to highlight.';
   const f = $('trailFilter').value.trim().toLowerCase();
   for (const t of st.trails) {
     if (f && !t.name.toLowerCase().includes(f)) continue;
     const li = document.createElement('li');
-    const meta = [t.kind, t.km.toFixed(1) + ' km', SAC[t.difficulty], t.dist != null ? (t.dist < 150 ? 'reaches the peak' : (t.dist / 1000).toFixed(1) + ' km from peak') : ''].filter(Boolean).join(' · ');
+    const meta = [t.km.toFixed(1) + ' km', SAC[t.difficulty], t.dist != null ? (t.dist < 150 ? 'reaches the peak' : (t.dist / 1000).toFixed(1) + ' km from peak') : ''].filter(Boolean).join(' · ');
     li.innerHTML = `<label><input type="checkbox" ${st.checked.has(t.id) ? 'checked' : ''}><div><b>${esc(t.name)}</b><span>${esc(meta)}</span></div></label>`;
     const cb = li.querySelector('input');
     cb.onchange = () => { cb.checked ? st.checked.add(t.id) : st.checked.delete(t.id); refreshTrails(); invalidatePrint(); };
@@ -275,75 +325,78 @@ function renderTrails(ctx) {
     ul.append(li);
   }
 }
-$('trailFilter').oninput = () => renderTrails({ peak: st.place?.kind === 'mountain' ? st.place : null });
+$('trailFilter').oninput = () => renderTrails();
 
 let hoverLayer = null;
 function hoverTrail(t) {
   if (hoverLayer) { map.removeLayer(hoverLayer); hoverLayer = null; }
-  if (t) hoverLayer = L.polyline(t.lines, { color: '#ffd34d', weight: 7, opacity: 0.9 }).addTo(map);
+  if (t) hoverLayer = L.polyline(t.lines, { color: '#f2b705', weight: 7, opacity: 0.9 }).addTo(map);
 }
 const hl = () => $('hlColor').value;
-function selectedTrails() { return st.trails.filter(t => st.checked.has(t.id)); }
+const selectedTrails = () => st.trails.filter(t => st.checked.has(t.id));
 function refreshTrails() {
   trailLayer.clearLayers();
   for (const t of st.trails) {
     const on = st.checked.has(t.id);
-    L.polyline(t.lines, on ? { color: $('plain').checked ? '#555' : hl(), weight: 5, opacity: 0.95 } : { color: '#7a3b9a', weight: 2, opacity: 0.6, dashArray: t.id === 'unnamed' ? '3 5' : null })
+    L.polyline(t.lines, on ? { color: $('plain').checked ? '#444' : hl(), weight: 5, opacity: 0.95 } : { color: '#6d4c8f', weight: 2, opacity: 0.55, dashArray: t.id === 'unnamed' ? '3 5' : null })
       .addTo(trailLayer).bindTooltip(t.name, { sticky: true });
   }
   if (!st.grid) return;
   const show = $('plain').checked ? [] : selectedTrails();
   viewer.setTrails(show.map(t => ({ color: hl(), lines: t.lines.map(l => l.map(([la, lo]) => st.grid.toGrid(la, lo))) })));
 }
-function refreshLabels(ctx = {}) {
+function refreshLabels() {
   if (!st.grid) return;
-  const labs = st.peaks.filter(p => inRegion(st.region, p.lat, p.lon)).map(p => {
+  viewer.setLabels(st.peaks.filter(p => inRegion(st.region, p.lat, p.lon)).map(p => {
     const [col, row] = st.grid.toGrid(p.lat, p.lon);
     const main = st.place?.kind === 'mountain' && haversine([p.lat, p.lon], [st.place.lat, st.place.lon]) < 300;
     return { text: p.name, sub: p.ele ? p.ele.toLocaleString() + ' m' : '', col, row, cls: main ? 'hi' : '' };
-  });
-  viewer.setLabels(labs);
+  }));
 }
-$('hlColor').oninput = () => { refreshTrails(); };
+$('hlColor').oninput = refreshTrails;
 $('plain').onchange = () => { refreshTrails(); invalidatePrint(); };
 
-/* ---------- 3D view controls ---------- */
+/* ---------- 3D view ---------- */
 const viewer = new Viewer($('v3'), $('labs'));
-segment('look', v => { st.look = v; if (st.grid) { viewer.setTerrain(st.grid, v === 'satellite' && !st.imagery ? 'relief' : v, st.imagery, +$('exag').value); refreshTrails(); refreshLabels(); setVMode('world'); } });
+$('lookSel').onchange = e => {
+  st.look = e.target.value;
+  if (!st.grid) return;
+  viewer.setTerrain(st.grid, st.look === 'satellite' && !st.imagery ? 'relief' : st.look, st.imagery, +$('exag').value, false);
+  refreshTrails(); refreshLabels(); setVMode('world', false);
+};
 $('exag').oninput = e => { $('exagV').textContent = (+e.target.value).toFixed(1) + '×'; viewer.setExag(+e.target.value); invalidatePrint(); };
 $('labels').onchange = e => { viewer.showLabels = e.target.checked; };
 $('resetView').onclick = () => viewer.fit(); $('topView').onclick = () => viewer.fit(true);
-segment('vmode', v => setVMode(v));
-function setVMode(v) {
-  pressSeg('vmode', v);
+document.querySelectorAll('#vmode button').forEach(b => b.onclick = () => setVMode(b.dataset.v));
+function setVMode(v, refit = true) {
+  document.querySelectorAll('#vmode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
   if (v === 'print' && st.built) { viewer.showPrint(st.built.meshes, +$('explode').value, 1); $('explodeL').hidden = st.built.meshes.length < 2; }
-  else { viewer.showWorld(); viewer.fit(); $('explodeL').hidden = true; }
+  else { viewer.showWorld(); if (refit) viewer.fit(); $('explodeL').hidden = true; }
 }
 $('explode').oninput = e => viewer.setExplode(+e.target.value, 1);
+document.addEventListener('click', e => { const d = $('viewOpts'); if (d.open && !e.target.closest('#viewOpts')) d.open = false; });
 
-function segment(id, cb) {
-  $(id).querySelectorAll('button').forEach(b => b.onclick = () => { pressSeg(id, b.dataset.v); cb(b.dataset.v); });
-}
-function pressSeg(id, v) { $(id).querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); }
-
-/* panes */
+/* map / 3D tabs on phones */
 function showPane(v) {
-  const small = matchMedia('(max-width:900px)').matches;
-  if (small && v === 'split') v = 'map';
-  $('panes').className = v === '3d' ? 'three' : v;
-  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
-  setTimeout(() => { map.invalidateSize(); viewer.resize(); }, 50);
+  $('panes').className = small() ? (v === '3d' ? 'three' : 'map') : 'both';
+  document.querySelectorAll('.vtabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
+  setTimeout(() => { map.invalidateSize(); viewer.resize(); }, 30);
 }
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => showPane(b.dataset.v));
-showPane('split');
+document.querySelectorAll('.vtabs button').forEach(b => b.onclick = () => showPane(b.dataset.v));
+addEventListener('resize', () => showPane(document.querySelector('.vtabs [aria-pressed=true]').dataset.v));
+showPane('map');
 
 /* ---------- print model ---------- */
 const HELP = {
-  terrain: 'Just the landscape, as one solid.',
-  color: 'Two parts that print as one object on a multi-colour printer: the terrain, and the trail inlaid in its own colour.',
-  puzzle: 'Two separate prints. The trail is a flat-bottomed strip that pushes up into a matching slot cut through the mountain.'
+  terrain: 'The landscape as one solid.',
+  color: 'For multi-colour printers: terrain and trail as two parts of one object, with the trail inlaid in its own colour.',
+  puzzle: 'Two separate prints. The trail is a flat-bottomed strip that pushes up into a matching slot through the mountain.'
 };
-segment('pmode', v => { st.mode = v; updateModeUI(); invalidatePrint(); });
+document.querySelectorAll('#pmode button').forEach(b => b.onclick = () => {
+  st.mode = b.dataset.v;
+  document.querySelectorAll('#pmode button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  updateModeUI(); invalidatePrint();
+});
 function updateModeUI() {
   $('modeHelp').textContent = HELP[st.mode];
   document.querySelectorAll('.field.tr').forEach(e => e.hidden = st.mode === 'terrain');
@@ -354,10 +407,10 @@ updateModeUI();
 function invalidatePrint() {
   if (!st.built) return;
   st.built = null; $('exportBlk').hidden = true; $('buildInfo').textContent = 'Settings changed. Build again to update.';
-  const pb = document.querySelector('#vmode [data-v=print]'); pb.disabled = true;
+  document.querySelector('#vmode [data-v=print]').disabled = true;
   if (viewer.mode === 'print') setVMode('world');
 }
-function resetPrint() { st.built = null; $('exportBlk').hidden = true; $('buildInfo').textContent = ''; document.querySelector('#vmode [data-v=print]').disabled = true; setVMode('world'); }
+function resetPrint() { st.built = null; $('exportBlk').hidden = true; $('buildInfo').textContent = ''; document.querySelector('#vmode [data-v=print]').disabled = true; setVMode('world', false); }
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let reqId = 0; const pending = new Map();
@@ -376,39 +429,44 @@ $('buildBtn').onclick = async () => {
   if (!st.grid) return;
   const p = params();
   const sel = $('plain').checked ? [] : selectedTrails();
-  if (p.mode !== 'terrain' && !sel.length) { $('buildInfo').textContent = $('plain').checked ? 'Turn off “Plain” and tick a trail to use this model type.' : 'Tick at least one trail above to use this model type.'; return; }
+  if (p.mode !== 'terrain' && !sel.length) { $('buildInfo').textContent = $('plain').checked ? 'Turn off “No highlight” and tick a trail first.' : 'Tick at least one trail in the Trails tab first.'; return; }
   const trails = p.mode === 'terrain' ? [] : sel.flatMap(t => t.lines.map(l => l.map(([la, lo]) => st.grid.toGrid(la, lo))));
-  $('buildBtn').disabled = true; busy('Building print model…'); $('buildInfo').textContent = '';
+  $('buildBtn').disabled = true; $('buildInfo').textContent = '';
+  prog.start('Building print model', [['build', 'Model', { terrain: 'terrain solid…', color: 'terrain and inlaid trail…', puzzle: 'mountain, slot and trail strip…' }[p.mode]]]);
   try {
     const g = st.grid;
     const r = await ask({ type: 'build', grid: { gw: g.gw, gh: g.gh, elev: g.elev, cellM: g.cellM }, trails, params: p, colors: { terrain: '#cfcbc2', trail: hl() } });
     st.built = { ...r, mode: p.mode };
     const i = r.info;
-    $('buildInfo').textContent = `${i.widthMM.toFixed(0)} × ${i.depthMM.toFixed(0)} × ${i.heightMM.toFixed(0)} mm · scale 1:${Math.round(1000 / i.mmPerM).toLocaleString()} (heights ×${p.exag}) · ${r.tris.toLocaleString()} triangles${r.note ? ' · ' + r.note : ''}`;
+    prog.set('build', 'ok', `${(r.ms / 1000).toFixed(1)} s`);
+    $('buildInfo').textContent = `${i.widthMM.toFixed(0)} × ${i.depthMM.toFixed(0)} × ${i.heightMM.toFixed(0)} mm · scale 1:${Math.round(1000 / i.mmPerM).toLocaleString()}, heights ×${p.exag}${r.note ? ' · ' + r.note : ''}`;
     $('exportBlk').hidden = false;
-    $('exportHelp').textContent = { terrain: 'STL and STEP give one solid. 3MF opens straight in Bambu Studio, PrusaSlicer and Cura.', color: '3MF is best: it loads as one object with two coloured parts, so you just pick a filament for the trail. STL gives a zip of the two parts; load them together and say yes to “multi-part object”. STEP holds both solids, coloured.', puzzle: 'STL and STEP give a zip with the mountain and the trail as separate files. 3MF puts both on one plate, side by side. Print the mountain base-down and the trail standing on its flat bottom, with a brim.' }[p.mode];
+    $('exportHelp').textContent = { terrain: '3MF opens straight in Bambu Studio, PrusaSlicer and Cura. STL and STEP give one solid.', color: '3MF loads as one object with two coloured parts; just pick a filament for the trail. STL gives a zip of both parts (load together as one multi-part object). STEP holds both solids.', puzzle: 'You get the mountain and the trail as separate files (3MF puts both on one plate). Print the mountain base-down and the trail standing on its flat edge, with a brim.' }[p.mode];
     document.querySelector('#vmode [data-v=print]').disabled = false;
-    setVMode('print');
-  } catch (e) { $('buildInfo').textContent = 'Couldn’t build the model: ' + e.message; }
-  finally { busy(''); $('buildBtn').disabled = false; }
+    setVMode('print'); if (small()) showPane('3d');
+  } catch (e) { prog.set('build', 'err', e.message); $('buildInfo').textContent = 'Couldn’t build the model: ' + e.message; }
+  finally { $('buildBtn').disabled = false; }
 };
 
 function fileBase() {
-  const n = (st.place?.kind === 'trail' || st.trails.find(t => t.id === 'main') ? (st.trails.find(t => t.id === 'main')?.name) : st.place?.name) || 'Terrain';
+  const main = st.trails.find(t => t.id === 'main');
+  const n = (main ? main.name : st.place?.name) || 'Terrain';
   const kind = { terrain: 'terrain', color: 'colour trail', puzzle: 'puzzle' }[st.built.mode];
   return (n + ' ' + kind).replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim();
 }
 document.querySelectorAll('.exports button').forEach(b => b.onclick = async () => {
   if (!st.built) return;
-  const f = b.dataset.f; b.disabled = true; const old = b.textContent; b.textContent = 'Preparing…';
+  const f = b.dataset.f, label = { stl: 'STL', '3mf': '3MF', step: 'STEP' }[f];
+  b.disabled = true;
+  prog.start(`Preparing ${label}`, [['file', label + ' file', f === 'step' ? 'STEP files are large; this can take a while…' : 'writing…']]);
   try {
     const r = await ask({ type: 'export', format: f, name: fileBase(), stepCells: +$('stepCells').value, separate: true });
     const url = URL.createObjectURL(new Blob([r.bytes], { type: r.mime }));
     const a = document.createElement('a'); a.href = url; a.download = r.name; document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-  } catch (e) { $('exportHelp').textContent = 'Export failed: ' + e.message; }
-  finally { b.disabled = false; b.textContent = old; }
+    prog.set('file', 'ok', `${r.name} (${(r.bytes.length / 1e6).toFixed(1)} MB)`);
+  } catch (e) { prog.set('file', 'err', e.message); }
+  finally { b.disabled = false; }
 });
 
-// start somewhere useful
 window.hike3d = { st, viewer, map, openRegion, pickResult };

@@ -5,133 +5,134 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hike3D</title>
 <meta name="description" content="Search a hike or mountain, or draw an area on the map, and get a 3D terrain model with the trail highlighted. Export STL, 3MF or STEP for 3D printing, including multi-colour and puzzle versions.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-<aside id="side">
-  <header class="brand">
-    <h1>Hike3D</h1>
-    <p>Terrain models of your hikes, ready to print</p>
-  </header>
+<header id="top">
+  <a class="brand" href="./">Hike3D</a>
+  <form id="searchForm" class="search" role="search">
+    <input id="q" type="search" placeholder="Mountain or trail name" autocomplete="off" aria-label="Search a mountain or trail">
+    <button type="submit">Search</button>
+  </form>
+  <button id="drawBtn" type="button" class="ghost" aria-pressed="false">Draw area</button>
+  <div id="results" class="results" hidden></div>
+</header>
 
-  <section class="blk">
-    <form id="searchForm" class="search" role="search">
-      <input id="q" type="search" placeholder="Search a hike or mountain" autocomplete="off" aria-label="Search a hike or mountain">
-      <button type="submit" class="primary">Search</button>
-    </form>
-    <div class="row">
-      <button id="drawBtn" type="button" aria-pressed="false">Draw an area on the map</button>
+<div id="app">
+  <aside id="panel">
+    <div id="intro" class="pad">
+      <p><b>Search a mountain or trail</b>, or press <b>Draw area</b> and drag a box on the map.</p>
+      <p class="muted">You’ll get a 3D model of the terrain. Pick trails to highlight, then export it for printing.</p>
     </div>
-    <div id="results" class="results" hidden></div>
-    <p id="status" class="status" role="status"></p>
-  </section>
 
-  <section class="blk" id="placeBlk" hidden>
-    <div class="place">
-      <div>
-        <h2 id="placeName"></h2>
-        <p id="placeSub" class="muted"></p>
-      </div>
-    </div>
-    <label class="field" id="sizeField" hidden>Area around the peak
-      <span class="rng"><input id="areaKm" type="range" min="2" max="20" step="0.5" value="6"><output id="areaKmV">6 km</output></span>
-    </label>
-    <p id="regionInfo" class="muted small"></p>
-    <p class="muted small">Drag the box’s corners or edges on the map to resize it, or drag inside it to move it.</p>
-  </section>
-
-  <section class="blk" id="trailBlk" hidden>
-    <div class="bhead">
-      <h3>Trails in this area</h3>
-      <span id="trailCount" class="muted small"></span>
-    </div>
-    <p id="trailHint" class="muted small"></p>
-    <div class="hl">
-      <label class="sw"><input id="hlColor" type="color" value="#e8202a"> Highlight colour</label>
-      <label><input id="plain" type="checkbox"> Plain (no highlight)</label>
-    </div>
-    <input id="trailFilter" type="search" placeholder="Filter trails" aria-label="Filter trails">
-    <ul id="trails" class="trails"></ul>
-  </section>
-
-  <section class="blk" id="viewBlk" hidden>
-    <h3>3D view</h3>
-    <div class="seg" id="look" role="radiogroup" aria-label="Surface">
-      <button data-v="satellite" aria-pressed="true">Satellite</button>
-      <button data-v="relief" aria-pressed="false">Relief</button>
-      <button data-v="plain" aria-pressed="false">Plain</button>
-    </div>
-    <label class="field">Height exaggeration
-      <span class="rng"><input id="exag" type="range" min="1" max="3" step="0.1" value="1.5"><output id="exagV">1.5×</output></span>
-    </label>
-    <label class="chk"><input id="labels" type="checkbox" checked> Peak labels</label>
-  </section>
-
-  <section class="blk" id="printBlk" hidden>
-    <h3>Print model</h3>
-    <div class="seg" id="pmode" role="radiogroup" aria-label="Model type">
-      <button data-v="terrain" aria-pressed="true">Terrain</button>
-      <button data-v="color" aria-pressed="false">Colour trail</button>
-      <button data-v="puzzle" aria-pressed="false">Puzzle</button>
-    </div>
-    <p id="modeHelp" class="muted small"></p>
-    <div class="grid2">
-      <label class="field">Longest side<span class="num"><input id="widthMM" type="number" min="40" max="400" step="5" value="150"> mm</span></label>
-      <label class="field">Base below lowest point<span class="num"><input id="base" type="number" min="1" max="30" step="0.5" value="4"> mm</span></label>
-      <label class="field tr">Trail width<span class="num"><input id="trailWidth" type="number" min="0.6" max="5" step="0.1" value="1.8"> mm</span></label>
-      <label class="field tr">Trail raised by<span class="num"><input id="raise" type="number" min="0" max="3" step="0.1" value="0.8"> mm</span></label>
-      <label class="field pz">Fit clearance (per side)<span class="num"><input id="clearance" type="number" min="0" max="0.6" step="0.02" value="0.12"> mm</span></label>
-      <label class="field">Detail
-        <select id="printCells"><option value="250">Draft</option><option value="400" selected>Standard</option><option value="600">Fine</option></select>
+    <div id="placeBlk" class="pad place" hidden>
+      <h2 id="placeName"></h2>
+      <p id="placeSub" class="muted"></p>
+      <p id="regionInfo" class="muted small"></p>
+      <label class="field" id="sizeField" hidden>Area around the peak
+        <span class="rng"><input id="areaKm" type="range" min="2" max="20" step="0.5" value="6"><output id="areaKmV">6 km</output></span>
       </label>
+      <p class="muted small">Drag the box on the map to move it, or its handles to resize.</p>
     </div>
-    <label class="chk"><input id="seaFlat" type="checkbox" checked> Flatten water at sea level</label>
-    <button id="buildBtn" class="primary wide">Build print model</button>
-    <p id="buildInfo" class="muted small"></p>
-    <div id="exportBlk" hidden>
-      <h4>Export</h4>
-      <div class="exports">
-        <button data-f="stl">STL</button>
-        <button data-f="3mf">3MF</button>
-        <button data-f="step">STEP</button>
-      </div>
-      <label class="field">STEP detail
-        <select id="stepCells"><option value="80">Light (~10 MB)</option><option value="120" selected>Medium (~20 MB)</option><option value="180">Heavy (~50 MB)</option></select>
-      </label>
-      <p id="exportHelp" class="muted small"></p>
-    </div>
-  </section>
-  <footer class="credit small">Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">AWS Terrain Tiles</a> · Imagery: Esri, Maxar, Earthstar Geographics</footer>
-</aside>
 
-<main id="main">
-  <nav class="tabs" aria-label="View">
-    <button data-v="split" aria-pressed="true" class="dsk">Split</button>
-    <button data-v="map" aria-pressed="false">Map</button>
-    <button data-v="3d" aria-pressed="false">3D</button>
-  </nav>
-  <div id="panes" class="split">
-    <div id="map"></div>
-    <div id="view3d">
-      <div id="v3"></div>
-      <div id="labs"></div>
-      <div class="vctl">
-        <div class="seg sm" id="vmode">
-          <button data-v="world" aria-pressed="true">Terrain</button>
-          <button data-v="print" aria-pressed="false" disabled>Print preview</button>
+    <p id="status" class="status pad" role="status"></p>
+
+    <nav id="ptabs" class="ptabs" hidden>
+      <button data-v="trails" aria-pressed="true">Trails <span id="trailCount"></span></button>
+      <button data-v="print" aria-pressed="false">Print</button>
+    </nav>
+
+    <section id="tab-trails" class="pad" hidden>
+      <p id="trailHint" class="muted small"></p>
+      <div class="hl">
+        <label><input id="hlColor" type="color" value="#d93b2b"> Highlight colour</label>
+        <label><input id="plain" type="checkbox"> No highlight</label>
+      </div>
+      <input id="trailFilter" type="search" placeholder="Filter trails" aria-label="Filter trails">
+      <ul id="trails" class="trails"></ul>
+    </section>
+
+    <section id="tab-print" class="pad" hidden>
+      <div class="seg" id="pmode" role="radiogroup" aria-label="Model type">
+        <button data-v="terrain" aria-pressed="true">Terrain</button>
+        <button data-v="color" aria-pressed="false">Colour trail</button>
+        <button data-v="puzzle" aria-pressed="false">Puzzle</button>
+      </div>
+      <p id="modeHelp" class="muted small"></p>
+      <div class="grid2">
+        <label class="field">Longest side, mm<input id="widthMM" type="number" min="40" max="400" step="5" value="150"></label>
+        <label class="field">Base, mm<input id="base" type="number" min="1" max="30" step="0.5" value="4"></label>
+        <label class="field tr">Trail width, mm<input id="trailWidth" type="number" min="0.6" max="5" step="0.1" value="1.8"></label>
+        <label class="field tr">Trail raised, mm<input id="raise" type="number" min="0" max="3" step="0.1" value="0.8"></label>
+        <label class="field pz">Fit gap per side, mm<input id="clearance" type="number" min="0" max="0.6" step="0.02" value="0.12"></label>
+        <label class="field">Detail
+          <select id="printCells"><option value="250">Draft</option><option value="400" selected>Standard</option><option value="600">Fine</option></select>
+        </label>
+      </div>
+      <label class="chk"><input id="seaFlat" type="checkbox" checked> Flatten water at sea level</label>
+      <p class="muted small">Height stretch comes from the 3D view setting.</p>
+      <button id="buildBtn" class="primary wide">Build print model</button>
+      <p id="buildInfo" class="muted small"></p>
+      <div id="exportBlk" hidden>
+        <div class="exports">
+          <button data-f="3mf">Download 3MF</button>
+          <button data-f="stl">STL</button>
+          <button data-f="step">STEP</button>
         </div>
-        <button id="resetView" class="sm">Reset view</button>
-        <button id="topView" class="sm">Top</button>
-        <label id="explodeL" class="rng sm" hidden>Pull apart<input id="explode" type="range" min="0" max="60" value="0"></label>
+        <label class="field">STEP detail
+          <select id="stepCells"><option value="80">Light (~10 MB)</option><option value="120" selected>Medium (~20 MB)</option><option value="180">Heavy (~50 MB)</option></select>
+        </label>
+        <p id="exportHelp" class="muted small"></p>
       </div>
-      <div id="empty3d" class="empty"><p>Search a hike or mountain, or draw an area, to see it in 3D.</p></div>
-      <div id="busy" class="busy" hidden><span></span><p id="busyT"></p></div>
+    </section>
+
+    <footer class="credit pad small">Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">AWS Terrain Tiles</a> · Imagery: Esri, Maxar, Earthstar Geographics</footer>
+  </aside>
+
+  <main id="views">
+    <nav class="vtabs" aria-label="View">
+      <button data-v="map" aria-pressed="true">Map</button>
+      <button data-v="3d" aria-pressed="false">3D</button>
+    </nav>
+    <div id="panes" class="both">
+      <div id="map"></div>
+      <div id="view3d">
+        <div id="v3"></div>
+        <div id="labs"></div>
+        <div id="empty3d" class="empty">The 3D model appears here.</div>
+        <div class="vbar left">
+          <div class="seg sm" id="vmode">
+            <button data-v="world" aria-pressed="true">3D view</button>
+            <button data-v="print" aria-pressed="false" disabled>Print preview</button>
+          </div>
+          <label id="explodeL" class="rng chip" hidden>Pull apart<input id="explode" type="range" min="0" max="60" value="0"></label>
+        </div>
+        <div class="vbar right">
+          <button id="resetView" class="sm">Reset</button>
+          <button id="topView" class="sm">Top</button>
+          <details id="viewOpts" class="pop">
+            <summary class="sm">View</summary>
+            <div class="popbody">
+              <label class="field">Surface
+                <select id="lookSel"><option value="satellite">Satellite</option><option value="relief">Shaded relief</option><option value="plain">Plain</option></select>
+              </label>
+              <label class="field">Height stretch
+                <span class="rng"><input id="exag" type="range" min="1" max="3" step="0.1" value="1.5"><output id="exagV">1.5×</output></span>
+              </label>
+              <label class="chk"><input id="labels" type="checkbox" checked> Peak names</label>
+            </div>
+          </details>
+        </div>
+      </div>
     </div>
-  </div>
-</main>
+    <div id="load" class="load" hidden role="status" aria-live="polite">
+      <div class="load-h"><b id="loadTitle">Loading</b><span id="loadTime"></span><button id="loadClose" class="x" aria-label="Close" hidden>×</button></div>
+      <ul id="loadSteps"></ul>
+      <div class="bar"><i id="loadBar"></i></div>
+    </div>
+  </main>
+</div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
