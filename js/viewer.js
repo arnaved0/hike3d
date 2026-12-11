@@ -15,6 +15,7 @@ export class Viewer {
     this.ctl.enableDamping = true; this.ctl.maxPolarAngle = Math.PI * 0.495;
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 1.0));
     this.sun = new THREE.DirectionalLight(0xfff4e0, 1.7); this.scene.add(this.sun);
+    this.under = new THREE.DirectionalLight(0xffffff, 0); this.under.position.set(0.3, -1, 0.4); this.scene.add(this.under);   // lights the underside in print preview
     this.world = new THREE.Group(); this.scene.add(this.world);       // terrain view (metres)
     this.print = new THREE.Group(); this.scene.add(this.print);       // print preview (mm)
     this.trailGroup = new THREE.Group(); this.world.add(this.trailGroup);
@@ -164,7 +165,7 @@ export class Viewer {
     this.ctl.maxDistance = Math.min(dist * 3, S * 8); this.ctl.minDistance = S * 0.03;
     this.ctl.update();
   }
-  showWorld() { this.mode = 'world'; this.world.visible = true; this.print.visible = false; }
+  showWorld() { this.mode = 'world'; this.world.visible = true; this.print.visible = false; this.ctl.maxPolarAngle = Math.PI * 0.495; this.under.intensity = 0; this.ctl.update(); }
   // parts: [{V,T,color,role}] in mm; explode: mm to lift trail
   showPrint(parts, explode = 0, dir = -1) {
     this.clearGroup(this.print);
@@ -184,6 +185,8 @@ export class Viewer {
     }
     this.setExplode(explode, dir);
     const was = this.mode; this.mode = 'print'; this.world.visible = false; this.print.visible = true;
+    this.ctl.maxPolarAngle = Math.PI;      // print preview: turn all the way round to see the underside
+    this.under.intensity = 1.1;
     this.sun.position.set(-this.pW, this.pW * 1.4, -this.pD * 0.4);
     if (was !== 'print') this.fit();
   }
