@@ -1,11 +1,12 @@
 import { Viewer } from './viewer.js';
-import { search, trailsInRegion, trailForResult, SAC } from './osm.js';
+import { search, trailsInRegion, trailForResult, SAC, hooks } from './osm.js';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 
 const $ = id => document.getElementById(id);
 const nameMatchLoose = (a, b) => { a = a.toLowerCase(); b = b.toLowerCase(); return a.includes(b) || b.includes(a); };
 const L = window.L;
+
 const MAX_KM = 40;
 
 const st = {
@@ -18,6 +19,8 @@ const st = {
 function status(msg, err) { const s = $('status'); s.textContent = msg || ''; s.classList.toggle('err', !!err); }
 function busy(msg) { $('busy').hidden = !msg; $('busyT').textContent = msg || ''; }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+hooks.onRetry = msg => { if (msg) status(msg); };
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: true }).setView([49.4874, -123.1972], 11);
