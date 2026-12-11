@@ -3,7 +3,7 @@ import { search, trailsInRegion, trailForResult, SAC, hooks } from './osm.js';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 import { decode, linkFor } from './polyline.js';
-const TRAILS_APP = location.hostname.endsWith('github.io') ? '/navigation/' : 'https://arnaved0.github.io/navigation/';
+const TRAILS_APP = location.hostname.endsWith('github.io') ? '/trails/' : 'https://arnaved0.github.io/trails/';
 
 const $ = id => document.getElementById(id);
 const L = window.L;
