@@ -44,7 +44,7 @@ export class EyeFX {
     const R = viewer.R, scene = viewer.scene;
     this.group = new THREE.Group(); viewer.world.add(this.group);
     // sky
-    this.sky = new Sky(); this.sky.scale.setScalar(110000);     // inside the camera's far distance; follows the camera
+    this.sky = new Sky(); this.sky.renderOrder = -2; this.sky.scale.setScalar(110000);     // inside the camera's far distance; follows the camera
     const u = this.sky.material.uniforms;
     u.turbidity.value = 4; u.rayleigh.value = 1.2; u.mieCoefficient.value = 0.004; u.mieDirectionalG.value = 0.8;
     scene.add(this.sky);
@@ -64,6 +64,9 @@ export class EyeFX {
     // water
     this.normals = rippleNormals();
     this.waterMat = new THREE.MeshStandardMaterial({ color: 0x1d3f52, roughness: 0.08, metalness: 0.15, normalMap: this.normals, normalScale: new THREE.Vector2(0.35, 0.35), envMapIntensity: 1.1 });
+    this.lakeMat = this.waterMat.clone(); this.lakeMat.depthWrite = false;
+    const blank = new THREE.DataTexture(new Uint8Array(4), 1, 1); blank.needsUpdate = true;
+    this.cutU = { uSea: { value: blank }, uSeaBox: { value: new THREE.Vector4() }, uLake: { value: blank }, uLakeBox: { value: new THREE.Vector4() } };
     this.t0 = performance.now();
   }
 
@@ -97,6 +100,7 @@ export class EyeFX {
       const rt = this.pmrem.fromScene(s, 0, 1, 500000);
       this.env?.dispose(); this.env = rt; this.waterMat.envMap = rt.texture; this.waterMat.needsUpdate = true;
       if (this.sea) { this.sea.material.envMap = rt.texture; this.sea.material.needsUpdate = true; }
+      this.lakeMat.envMap = rt.texture; this.lakeMat.needsUpdate = true;
     }, 120);
     return { alt, az };
   }
@@ -111,6 +115,7 @@ export class EyeFX {
   }
   glow() {
     const k = this.glowK ?? 0.5;
+    for (const m of [this.v.terrain, this.v.far, this.detail]) this.cut(m?.material);
     for (const m of [this.v.terrain, this.v.far, this.detail]) {
       const mat = m?.material; if (!mat?.map || !('emissive' in mat)) continue;
       if (mat.emissiveMap !== mat.map) { mat.emissiveMap = mat.map; mat.emissive.set(0xffffff); mat.needsUpdate = true; }
@@ -125,17 +130,60 @@ export class EyeFX {
     this.waterMeshes = []; this.lakes = lakes || [];
     const v = this.v, g = v.grid;
     this.buildSea();
+    // lake levels go into a texture (16-bit height in red+blue) so the terrain under each lake can be cut away
+    const N = this.mobile ? 768 : 1024, cv = document.createElement('canvas'); cv.width = cv.height = N;
+    const ctx = cv.getContext('2d'), sx = N / v.Wm, sz = N / v.Dm;
     for (const ring of lakes || []) {
       if (ring.length < 4) continue;
       // lake level: the low end of the elevations around the shore
       const hs = ring.map(([c, r]) => v.hAt(c, r)).sort((a, b) => a - b);
       const level = hs[Math.floor(hs.length * 0.2)] + 0.7;
-      if (level + v.base < 1) continue;             // sea level lakes are covered by the sea plane
+      if (level + v.base < 3) continue;             // sea level lakes are part of the sea
       const shape = new THREE.Shape(ring.map(([c, r]) => new THREE.Vector2(c * g.cellM - v.Wm / 2, -(r * g.cellM - v.Dm / 2))));
       const geo = new THREE.ShapeGeometry(shape); geo.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(geo, this.waterMat); m.position.y = level; m.receiveShadow = true;
+      const m = new THREE.Mesh(geo, this.lakeMat); m.position.y = level; m.receiveShadow = true; m.renderOrder = -1;
       this.group.add(m); this.waterMeshes.push(m);
+      const q = Math.max(0, Math.min(65535, Math.round((level + v.base + 1) * 10)));    // 0.1 m steps
+      ctx.fillStyle = `rgb(${q >> 8},255,${q & 255})`;
+      ctx.beginPath(); ring.forEach(([c, r], n) => { const X = c * g.cellM * sx, Z = r * g.cellM * sz; n ? ctx.lineTo(X, Z) : ctx.moveTo(X, Z); }); ctx.fill();
     }
+    // keep only whole pixels (anti-aliased edges would decode to wrong heights)
+    const im = ctx.getImageData(0, 0, N, N), d = im.data;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] < 255) d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0;
+    ctx.putImageData(im, 0, 0);
+    this.lakeTex?.dispose();
+    this.lakeTex = new THREE.CanvasTexture(cv); this.lakeTex.magFilter = this.lakeTex.minFilter = THREE.NearestFilter; this.lakeTex.generateMipmaps = false;
+    this.cutU.uLake.value = this.lakeTex; this.cutU.uLakeBox.value.set(v.Wm, v.Dm, -v.base, 1);
+  }
+
+  // Water and the ground under it are almost the same height, and from kilometres away the depth
+  // buffer can't tell which is in front, so they flicker in and out. Instead the water is drawn
+  // first without depth, and the terrain cuts itself away wherever it lies under water.
+  cut(mat) {
+    if (!mat || mat.userData.cut) return;
+    mat.userData.cut = true;
+    const U = this.cutU;
+    mat.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, U);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCutP;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutP = (modelMatrix * vec4(position, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vCutP; uniform sampler2D uSea; uniform vec4 uSeaBox; uniform sampler2D uLake; uniform vec4 uLakeBox;`)
+        .replace('void main() {', `void main() {
+  if (uSeaBox.w > 0.5 && vCutP.y < uSeaBox.z) {
+    vec2 su = clamp(vec2(vCutP.x / uSeaBox.x + 0.5, 0.5 - vCutP.z / uSeaBox.y), 0.0, 1.0);
+    if (texture2D(uSea, su).g > 0.5) discard;
+  }
+  if (uLakeBox.w > 0.5) {
+    vec2 lu = vec2(vCutP.x / uLakeBox.x + 0.5, 0.5 - vCutP.z / uLakeBox.y);
+    if (lu.x > 0.0 && lu.x < 1.0 && lu.y > 0.0 && lu.y < 1.0) {
+      vec4 L = texture2D(uLake, lu);
+      if (L.g > 0.5) { float lvl = (floor(L.r * 255.0 + 0.5) * 256.0 + floor(L.b * 255.0 + 0.5)) / 10.0 - 1.0 + uLakeBox.z; if (vCutP.y < lvl + 0.5) discard; }
+    }
+  }`);
+    };
+    mat.customProgramCacheKey = () => 'cut1';
+    mat.needsUpdate = true;
   }
 
   // Trees: wherever the satellite photo is forest-green, within `radius` metres of (c,r).
@@ -232,6 +280,7 @@ export class EyeFX {
     if (this.sea) { this.group.remove(this.sea); this.sea.geometry.dispose(); this.sea.material.dispose(); this.seaMask?.dispose(); this.sea = null; }
     const v = this.v, g = v.grid, fg = v.far?.userData.grid;
     const lowNear = g.minElev <= 1.5, lowFar = fg ? (fg.minElev ?? fg.elev.reduce((a, b) => Math.min(a, b), Infinity)) : Infinity;
+    this.cutU.uSeaBox.value.w = 0;
     if (!lowNear && !(lowFar <= 1.5)) return;
     // the mask covers the distant grid (or the detailed one if that's all there is), centred on the origin
     const box = fg ? { W: (fg.gw - 1) * fg.cellM, D: (fg.gh - 1) * fg.cellM } : { W: v.Wm, D: v.Dm };
@@ -276,7 +325,9 @@ export class EyeFX {
     const p = geo.attributes.position, uv1 = new Float32Array(p.count * 2);
     for (let n = 0; n < p.count; n++) { uv1[n * 2] = (p.getX(n) + box.W / 2) / box.W; uv1[n * 2 + 1] = 1 - (p.getZ(n) + box.D / 2) / box.D; }
     geo.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
-    this.sea = new THREE.Mesh(geo, mat); this.sea.position.y = -v.base + 0.6; this.sea.receiveShadow = true;
+    mat.depthWrite = false;
+    this.sea = new THREE.Mesh(geo, mat); this.sea.position.y = -v.base + 0.6; this.sea.receiveShadow = true; this.sea.renderOrder = -1;
+    this.cutU.uSea.value = this.seaMask; this.cutU.uSeaBox.value.set(box.W, box.D, -v.base + 3, 1);
     this.group.add(this.sea); this.waterMeshes.push(this.sea);
   }
 
@@ -296,7 +347,8 @@ export class EyeFX {
     v.world.remove(this.group);
     this.trees?.geometry.dispose(); this.detail?.geometry.dispose();
     for (const m of this.waterMeshes || []) m.geometry.dispose();
-    this.sea?.material.dispose(); this.seaMask?.dispose();
+    this.sea?.material.dispose(); this.seaMask?.dispose(); this.lakeMat.dispose(); this.lakeTex?.dispose();
+    for (const m of [v.terrain, v.far]) if (m?.material?.userData.cut) { m.material.onBeforeCompile = () => {}; m.material.customProgramCacheKey = () => ''; m.material.userData.cut = false; m.material.needsUpdate = true; }
     this.waterMat.dispose(); this.normals.dispose(); this.env?.dispose(); this.pmrem.dispose();
     R.toneMapping = this.prev.tone; R.toneMappingExposure = this.prev.exp;
     v.scene.background = this.prev.bg; v.scene.fog = null;

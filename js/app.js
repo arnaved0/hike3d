@@ -1,6 +1,6 @@
 import { Viewer } from './viewer.js';
 import { search, trailsInRegion, trailForResult, peaksIn, lakesIn, SAC, hooks } from './osm.js';
-import { EyeFX } from './eyefx.js';
+import { EyeFX } from './eyefx.js?v=20261212c';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 import { decode, linkFor } from './polyline.js';
@@ -459,7 +459,7 @@ async function startEye(lat, lon) {
     prog.set('img', a ? 'ok' : 'warn', a ? 'done' : 'not available');
     if (st.look === 'satellite' && a) buildEye();
     plantTrees(me);
-  }).catch(e => { if (e.name !== 'AbortError') prog.set('img', 'warn', 'not available'); });
+  }).catch(e => { if (e.name !== 'AbortError') { console.error(e); prog.set('img', 'warn', 'not available'); } });
   prog.set('peaks', 'run', 'loading…');
   peaksIn(farR, ac.signal).then(p => { if (eye !== me) return; me.peaks = p; prog.set('peaks', 'ok', `${p.length} found`); eyeLabels(); })
     .catch(e => { if (e.name !== 'AbortError' && eye === me) prog.set('peaks', 'warn', 'trail servers busy, showing nearby names only'); });
