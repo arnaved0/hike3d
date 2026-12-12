@@ -72,14 +72,15 @@ export async function loadGrid(r, cells, onProgress, signal) {
   const cLat = (r.S + r.N) / 2;
   const cellM = ((r.E - r.W) * Math.PI / 180) / (gw - 1) * R_EARTH * Math.cos(cLat * Math.PI / 180);
   const toGrid = (lat, lon) => [(lon - r.W) / (r.E - r.W) * (gw - 1), (yN - mercY(lat)) / (yN - yS) * (gh - 1)];
+  const fromGrid = (col, row) => [Math.atan(Math.sinh(yN - (yN - yS) * row / (gh - 1))) * 180 / Math.PI, r.W + (r.E - r.W) * col / (gw - 1)];
   let lo = Infinity, hi = -Infinity; for (const e of elev) { if (e < lo) lo = e; if (e > hi) hi = e; }
-  return { gw, gh, elev, cellM, region: r, toGrid, zoom: z, minElev: lo, maxElev: hi };
+  return { gw, gh, elev, cellM, region: r, toGrid, fromGrid, zoom: z, minElev: lo, maxElev: hi };
 }
 
 // Satellite image cropped exactly to the region (canvas), or null if it can't be loaded.
-export async function loadImagery(r, maxPx, signal) {
+export async function loadImagery(r, maxPx, signal, maxTiles = 100) {
   try {
-    const z = pickZoom(r, maxPx, 100, 17);
+    const z = pickZoom(r, maxPx, maxTiles, 17);
     const m = await mosaic(r, z, IMG_URL, signal, null, false);
     const x0 = (tileX(r.W, z) - m.x0) * 256, x1 = (tileX(r.E, z) - m.x0) * 256;
     const y0 = (tileY(r.N, z) - m.y0) * 256, y1 = (tileY(r.S, z) - m.y0) * 256;

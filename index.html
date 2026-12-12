@@ -107,6 +107,11 @@
         <div id="v3"></div>
         <div id="labs"></div>
         <div id="empty3d" class="empty">The 3D model appears here.</div>
+        <div id="eyeBar" class="eyebar" hidden>
+          <button id="eyeBack" class="sm">‹ Back to 3D model</button>
+          <span id="eyeInfo" class="chip"></span>
+          <span class="eyehint">Drag to look around · pinch or scroll to zoom · tap the ground to walk there</span>
+        </div>
         <div class="vbar left">
           <div class="seg sm" id="vmode">
             <button data-v="world" aria-pressed="true">3D view</button>
@@ -115,6 +120,7 @@
           <label id="explodeL" class="rng chip" hidden>Pull apart<input id="explode" type="range" min="0" max="60" value="0"></label>
         </div>
         <div class="vbar right">
+          <button id="eyeBtn" class="sm" aria-pressed="false">View from here</button>
           <button id="resetView" class="sm">Reset</button>
           <button id="topView" class="sm">Top</button>
           <details id="viewOpts" class="pop">

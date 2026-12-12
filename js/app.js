@@ -1,5 +1,5 @@
 import { Viewer } from './viewer.js';
-import { search, trailsInRegion, trailForResult, SAC, hooks } from './osm.js';
+import { search, trailsInRegion, trailForResult, peaksIn, SAC, hooks } from './osm.js';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 import { decode, linkFor } from './polyline.js';
@@ -149,6 +149,7 @@ map.on('mousedown', e => { if (!drawing || L.Browser.touch) return; drawStart = 
 map.on('mousemove', e => { if (drawing && drawStart) drawRect.setBounds([drawStart, e.latlng]); });
 map.on('mouseup', e => { if (!drawing || !drawStart) return; const b = L.latLngBounds(drawStart, e.latlng); map.removeLayer(drawRect); drawStart = null; newArea(b); });
 map.on('click', e => {
+  if (picking && !drawing) { startEye(e.latlng.lat, e.latlng.lng); return; }
   if (!drawing || !L.Browser.touch) return;
   if (!tapCorner) { tapCorner = e.latlng; drawRect = L.circleMarker(e.latlng, { radius: 6, color: '#d93b2b' }).addTo(map); status('Now tap the opposite corner.'); return; }
   map.removeLayer(drawRect); const b = L.latLngBounds(tapCorner, e.latlng); newArea(b);
@@ -213,6 +214,7 @@ $('areaKm').onchange = () => { if (st.place?.kind === 'mountain') openRegion(reg
 async function openRegion(r, ctx, continueProg) {
   const [w, h] = regionSizeKm(r);
   if (w > MAX_KM || h > MAX_KM) { status(`That area is ${w.toFixed(0)} × ${h.toFixed(0)} km. Keep it under ${MAX_KM} km a side.`, true); return; }
+  if (eye) leaveEye(false);
   st.abort?.abort(); const ac = st.abort = new AbortController(); const id = ++st.loadId;
   const keep = ctx.keep ? new Set(st.checked) : new Set();
   st.region = r; st.ctx = { peak: ctx.peak, mainTrail: ctx.mainTrail };
@@ -251,7 +253,7 @@ async function openRegion(r, ctx, continueProg) {
     if (id !== st.loadId) return;
     st.imagery = img;
     prog.set('imagery', img ? 'ok' : 'warn', img ? 'done' : 'not available, showing relief');
-    if (img && st.look === 'satellite') { viewer.setTerrain(st.grid, 'satellite', img, +$('exag').value, false); refreshTrails(); refreshLabels(); }
+    if (img && st.look === 'satellite' && !eye) { viewer.setTerrain(st.grid, 'satellite', img, +$('exag').value, false); refreshTrails(); refreshLabels(); }
   }).catch(e => { if (e.name !== 'AbortError' && id === st.loadId) prog.set('imagery', 'warn', 'not available'); });
 
   let td;
@@ -364,11 +366,12 @@ function refreshTrails() {
       .addTo(trailLayer).bindTooltip(t.name, { sticky: true });
   }
   if (!st.grid) return;
+  if (eye) { if (eye.near) buildEye(); return; }
   const show = $('plain').checked ? [] : selectedTrails();
   viewer.setTrails(show.map(t => ({ color: hl(), lines: t.lines.map(l => l.map(([la, lo]) => st.grid.toGrid(la, lo))) })));
 }
 function refreshLabels() {
-  if (!st.grid) return;
+  if (!st.grid || eye) return;
   viewer.setLabels(st.peaks.filter(p => inRegion(st.region, p.lat, p.lon)).map(p => {
     const [col, row] = st.grid.toGrid(p.lat, p.lon);
     const main = st.place?.kind === 'mountain' && haversine([p.lat, p.lon], [st.place.lat, st.place.lon]) < 300;
@@ -382,11 +385,12 @@ $('plain').onchange = () => { refreshTrails(); invalidatePrint(); };
 const viewer = new Viewer($('v3'), $('labs'));
 $('lookSel').onchange = e => {
   st.look = e.target.value;
+  if (eye) { buildEye(); return; }
   if (!st.grid) return;
   viewer.setTerrain(st.grid, st.look === 'satellite' && !st.imagery ? 'relief' : st.look, st.imagery, +$('exag').value, false);
   refreshTrails(); refreshLabels(); setVMode('world', false);
 };
-$('exag').oninput = e => { $('exagV').textContent = (+e.target.value).toFixed(1) + '×'; viewer.setExag(+e.target.value); invalidatePrint(); };
+$('exag').oninput = e => { $('exagV').textContent = (+e.target.value).toFixed(1) + '×'; if (!eye) viewer.setExag(+e.target.value); invalidatePrint(); };
 $('labels').onchange = e => { viewer.showLabels = e.target.checked; };
 $('resetView').onclick = () => viewer.fit(); $('topView').onclick = () => viewer.fit(true);
 document.querySelectorAll('#vmode button').forEach(b => b.onclick = () => setVMode(b.dataset.v));
@@ -397,6 +401,106 @@ function setVMode(v, refit = true) {
 }
 $('explode').oninput = e => viewer.setExplode(+e.target.value, 1);
 document.addEventListener('click', e => { const d = $('viewOpts'); if (d.open && !e.target.closest('#viewOpts')) d.open = false; });
+
+
+/* ---------- view from a spot (like street view) ---------- */
+let picking = false, eye = null, eyeMark = null;
+const DIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+function setPicking(on) {
+  picking = on && !!st.grid; viewer.pickMode = picking;
+  $('eyeBtn').setAttribute('aria-pressed', picking);
+  document.body.classList.toggle('picking', picking);
+  if (picking) { status('Tap a spot on the map or the 3D model to stand there.'); if (small()) showPane('3d'); }
+  else if ($('status').textContent.startsWith('Tap a spot')) status('');
+}
+$('eyeBtn').onclick = () => setPicking(!picking);
+viewer.onPick = (c, r) => { if (picking && st.grid) startEye(...st.grid.fromGrid(c, r)); };
+const bearing = (a, b) => { const r = Math.PI / 180, y = Math.sin((b[1] - a[1]) * r) * Math.cos(b[0] * r), x = Math.cos(a[0] * r) * Math.sin(b[0] * r) - Math.sin(a[0] * r) * Math.cos(b[0] * r) * Math.cos((b[1] - a[1]) * r); return Math.atan2(y, x); };
+
+async function startEye(lat, lon) {
+  setPicking(false);
+  eye?.ac.abort();
+  const ac = new AbortController(), me = eye = { ac, lat, lon };
+  const nearR = regionAround(lat, lon, 10), farR = regionAround(lat, lon, 70);
+  prog.start('Loading the view', [['near', 'Terrain nearby', 'starting…'], ['far', 'Distant mountains', 'waiting…'], ['img', 'Satellite image', 'waiting…'], ['peaks', 'Peak names', 'waiting…']]);
+  // facing: towards the peak you searched, or the middle of the area
+  const target = st.place?.kind === 'mountain' ? [st.place.lat, st.place.lon] : st.region ? [(st.region.S + st.region.N) / 2, (st.region.W + st.region.E) / 2] : null;
+  me.yaw = target && haversine([lat, lon], target) > 300 ? bearing([lat, lon], target) : 0;
+  try {
+    me.near = await loadGrid(nearR, 500, (d, n) => prog.set('near', 'run', Math.round(d / n * 100) + '%'), ac.signal); prog.set('near', 'ok', '10 × 10 km');
+    me.far = await loadGrid(farR, 420, (d, n) => prog.set('far', 'run', Math.round(d / n * 100) + '%'), ac.signal); prog.set('far', 'ok', '70 × 70 km');
+  } catch (e) { if (e.name !== 'AbortError') { prog.set('near', 'err', e.message); prog.set('far', 'err', ''); prog.set('img', 'err', ''); prog.set('peaks', 'err', ''); } return; }
+  if (eye !== me) return;
+  me.peaks = st.peaks.slice();
+  document.body.classList.add('eye-mode'); $('eyeBar').hidden = false; $('empty3d').hidden = true;
+  if (small()) showPane('3d');
+  buildEye();
+  const [c, r] = me.near.toGrid(lat, lon);
+  viewer.enterEye(c, r, me.yaw);
+  // the satellite images and peak names fill in when they arrive
+  prog.set('img', 'run', 'loading…');
+  Promise.all([loadImagery(nearR, 4096, ac.signal, 300), loadImagery(farR, 2048, ac.signal, 120)]).then(([a, b]) => {
+    if (eye !== me) return; me.nearImg = a; me.farImg = b;
+    prog.set('img', a ? 'ok' : 'warn', a ? 'done' : 'not available');
+    if (st.look === 'satellite' && a) buildEye();
+  }).catch(e => { if (e.name !== 'AbortError') prog.set('img', 'warn', 'not available'); });
+  prog.set('peaks', 'run', 'loading…');
+  peaksIn(farR, ac.signal).then(p => { if (eye !== me) return; me.peaks = p; prog.set('peaks', 'ok', `${p.length} found`); eyeLabels(); })
+    .catch(e => { if (e.name !== 'AbortError' && eye === me) prog.set('peaks', 'warn', 'trail servers busy, showing nearby names only'); });
+}
+function buildEye() {
+  const me = eye; if (!me?.near) return;
+  const look = st.look === 'satellite' && !me.nearImg ? 'relief' : st.look;
+  viewer.setTerrain(me.near, look, me.nearImg, 1, false, { skirt: false });
+  viewer.setFar(me.far, me.farImg);
+  // highlighted trails, cut to the detailed area
+  const sel = $('plain').checked ? [] : selectedTrails(), g = me.near;
+  const lines = [];
+  for (const t of sel) for (const l of t.lines) {
+    let cur = [];
+    for (const [la, lo] of l) { const [c, r] = g.toGrid(la, lo); if (c >= 0 && r >= 0 && c <= g.gw - 1 && r <= g.gh - 1) cur.push([c, r]); else { if (cur.length > 1) lines.push(cur); cur = []; } }
+    if (cur.length > 1) lines.push(cur);
+  }
+  viewer.setTrails([{ color: hl(), lines }], 1.2);
+  eyeLabels();
+  if (viewer.eyeAt) viewer.placeEye(...viewer.eyeAt);
+}
+function eyeLabels() {
+  const me = eye; if (!me?.near || !viewer.far) return;
+  const here = viewer.eyeAt ? me.near.fromGrid(...viewer.eyeAt) : [me.lat, me.lon];
+  viewer.setLabels(me.peaks.filter(p => haversine(here, [p.lat, p.lon]) > 150).map(p => {
+    const [c, r] = me.near.toGrid(p.lat, p.lon), inNear = c >= 0 && r >= 0 && c <= me.near.gw - 1 && r <= me.near.gh - 1;
+    const xyz = inNear ? null : viewer.farXYZ(...me.far.toGrid(p.lat, p.lon), 40);
+    const km = haversine(here, [p.lat, p.lon]) / 1000;
+    return { text: p.name, sub: [p.ele ? p.ele.toLocaleString() + ' m' : '', km.toFixed(km < 10 ? 1 : 0) + ' km'].filter(Boolean).join(' · '), col: c, row: r, xyz, lift: 30, cls: '' };
+  }));
+}
+viewer.onLook = yaw => {
+  const deg = ((yaw * 180 / Math.PI) % 360 + 360) % 360;
+  eye && (eye.yaw = yaw);
+  const el = eyeMark?.getElement()?.querySelector('.eyecone'); if (el) el.style.transform = `rotate(${deg}deg)`;
+  $('eyeInfo').textContent = `Facing ${DIRS[Math.round(deg / 45) % 8]} ${Math.round(deg)}°${eye?.elevHere != null ? ' · you’re at ' + Math.round(eye.elevHere).toLocaleString() + ' m' : ''}`;
+};
+viewer.onMove = (c, r) => {
+  if (!eye?.near) return;
+  const ll = eye.near.fromGrid(c, r), g = eye.near, i = Math.min(Math.round(r), g.gh - 1) * g.gw + Math.min(Math.round(c), g.gw - 1);
+  eye.elevHere = Math.max(0, g.elev[i]);
+  if (!eyeMark) eyeMark = L.marker(ll, { interactive: false, icon: L.divIcon({ className: '', iconSize: [60, 60], iconAnchor: [30, 30], html: '<svg class="eyecone" viewBox="0 0 60 60"><path d="M30 30 L16 3 A30 30 0 0 1 44 3 Z" fill="rgba(217,59,43,.45)"/><circle cx="30" cy="30" r="6" fill="#d93b2b" stroke="#fff" stroke-width="2"/></svg>' }) }).addTo(map);
+  else eyeMark.setLatLng(ll);
+  if (!small()) map.panTo(ll, { animate: true });
+  eyeLabels(); viewer.onLook(eye.yaw ?? 0);
+};
+function leaveEye(restore = true) {
+  eye?.ac.abort(); eye = null;
+  if (eyeMark) { map.removeLayer(eyeMark); eyeMark = null; }
+  document.body.classList.remove('eye-mode'); $('eyeBar').hidden = true;
+  viewer.exitEye(); viewer.eyeAt = null; prog.hide();
+  if (restore && st.grid) {
+    viewer.setTerrain(st.grid, st.look === 'satellite' && !st.imagery ? 'relief' : st.look, st.imagery, +$('exag').value);
+    refreshTrails(); refreshLabels();
+  }
+}
+$('eyeBack').onclick = () => leaveEye(true);
 
 /* map / 3D tabs on phones */
 function showPane(v) {

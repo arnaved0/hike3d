@@ -198,3 +198,10 @@ export async function trailForResult(res, signal) {
 }
 
 export const SAC = { hiking: 'Easy hiking', mountain_hiking: 'Mountain hiking', demanding_mountain_hiking: 'Demanding', alpine_hiking: 'Alpine', demanding_alpine_hiking: 'Demanding alpine', difficult_alpine_hiking: 'Difficult alpine' };
+
+// named peaks in an area (light request, no backup: labels are optional)
+export async function peaksIn(r, signal) {
+  const q = `[out:json][timeout:25];node["natural"~"^(peak|volcano)$"]["name"](${bb(r)});out;`;
+  const d = await overpass(q, signal);
+  return d.elements.map(e => ({ name: e.tags.name, lat: e.lat, lon: e.lon, ele: e.tags.ele ? Math.round(parseFloat(e.tags.ele)) : null }));
+}

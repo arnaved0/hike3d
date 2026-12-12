@@ -23,7 +23,8 @@ export class Viewer {
     this.ray = new THREE.Raycaster(); this.frame = 0;
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
-    const loop = () => { this.ctl.update(); this.R.render(this.scene, this.cam); this.drawLabels(); this.frame++; };
+    const loop = () => { if (this.mode !== 'eye') this.ctl.update(); this.R.render(this.scene, this.cam); this.drawLabels(); this.frame++; };
+    this.bindPointer();
     R.setAnimationLoop(loop);
   }
   resize() {
@@ -33,8 +34,8 @@ export class Viewer {
   clearGroup(g) { for (const c of [...g.children]) { if (c === this.trailGroup) continue; g.remove(c); c.geometry?.dispose(); if (c.material) { c.material.map?.dispose(); c.material.dispose(); } } }
 
   // grid: {gw,gh,elev,cellM}; look: 'satellite'|'relief'|'plain'; imagery: canvas|null
-  setTerrain(grid, look, imagery, exag, refit = true) {
-    this.clearGroup(this.world); this.clearGroup(this.trailGroup);
+  setTerrain(grid, look, imagery, exag, refit = true, { skirt = true } = {}) {
+    this.clearGroup(this.world); this.clearGroup(this.trailGroup); this.far = null;
     this.grid = grid; this.exag = exag;
     const { gw, gh, elev, cellM } = grid;
     this.Wm = (gw - 1) * cellM; this.Dm = (gh - 1) * cellM;
@@ -65,6 +66,8 @@ export class Viewer {
       mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     }
     this.terrain = new THREE.Mesh(g, mat); this.world.add(this.terrain);
+    this.look = look;
+    if (!skirt) { this.setExag(exag); if (refit) this.fit(); return; }
     // side walls that follow the terrain edge, plus a bottom; no top face under the
     // terrain, so flat water at sea level can't flicker against it
     const skirtH = (grid.maxElev - this.base) * 0.04 + this.Wm * 0.01;
@@ -98,10 +101,10 @@ export class Viewer {
     return new THREE.Vector3(c * this.grid.cellM - this.Wm / 2, this.hAt(c, r) + lift, r * this.grid.cellM - this.Dm / 2);
   }
   // trails: [{lines: [[[col,row],...]], color}]
-  setTrails(trails) {
+  setTrails(trails, radM) {
     this.clearGroup(this.trailGroup);
     if (!this.grid) return;
-    const rad = Math.max(this.Wm, this.Dm) / 900;
+    const rad = radM || Math.max(this.Wm, this.Dm) / 900;
     for (const t of trails) for (const line of t.lines) {
       if (line.length < 2) continue;
       // resample to ~ half a cell so the tube hugs the ground
@@ -125,11 +128,11 @@ export class Viewer {
     for (const L of list) {
       const d = document.createElement('div'); d.className = 'lab ' + (L.cls || '');
       d.textContent = L.text; if (L.sub) { const s = document.createElement('small'); s.textContent = ' ' + L.sub; d.append(s); }
-      this.labelEl.append(d); this.labels.push({ d, p: this.pos(L.col, L.row, 0) });
+      this.labelEl.append(d); this.labels.push({ d, p: L.xyz ? new THREE.Vector3(...L.xyz) : this.pos(L.col, L.row, L.lift || 0) });
     }
   }
   drawLabels() {
-    const show = this.mode === 'world' && this.showLabels !== false;
+    const show = (this.mode === 'world' || this.mode === 'eye') && this.showLabels !== false;
     const w = this.el.clientWidth, h = this.el.clientHeight, v = new THREE.Vector3();
     const placed = [];
     const order = this.labels.slice().sort((a, b) => b.d.classList.contains('hi') - a.d.classList.contains('hi'));
@@ -138,8 +141,9 @@ export class Viewer {
       v.copy(L.p); v.y *= this.exag;
       if (this.frame % 8 === 0 && this.terrain) {
         const dir = v.clone().sub(this.cam.position); const dist = dir.length();
-        this.ray.set(this.cam.position, dir.normalize()); this.ray.far = dist - dist * 0.01;
-        L.hid = this.ray.intersectObject(this.terrain).length > 0;
+        this.ray.set(this.cam.position, dir.normalize()); this.ray.far = dist - Math.max(dist * 0.01, this.mode === 'eye' ? 40 : 0);
+        const near = this.mode === 'eye' ? 60 : 0;   // at eye level, ignore the ground right around you
+        L.hid = this.ray.intersectObjects(this.far ? [this.terrain, this.far] : [this.terrain]).some(h => h.distance > near);
       }
       v.project(this.cam);
       if (L.hid || v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) { L.d.style.display = 'none'; continue; }
@@ -191,5 +195,129 @@ export class Viewer {
     if (was !== 'print') this.fit();
   }
   setExplode(mm, dir = -1) { this.exDir = dir; for (const m of this.printMeshes || []) m.position.y = m.userData.role === 'trail' ? dir * mm : 0; }
+
+  /* ---------- far terrain (for the view from a spot) ----------
+     Another grid centred on the same point, much bigger and coarser. A hole is left where the
+     detailed terrain is, so the two don't overlap. */
+  setFar(far, imagery) {
+    const { gw, gh, elev, cellM } = far;
+    const W = (gw - 1) * cellM, D = (gh - 1) * cellM, inX = this.Wm / 2 - cellM, inZ = this.Dm / 2 - cellM;
+    const pos = new Float32Array(gw * gh * 3), uv = new Float32Array(gw * gh * 2), idx = [];
+    for (let r = 0; r < gh; r++) for (let c = 0; c < gw; c++) {
+      const i = r * gw + c;
+      pos[i * 3] = c * cellM - W / 2; pos[i * 3 + 1] = Math.max(elev[i], 0) - this.base - 2; pos[i * 3 + 2] = r * cellM - D / 2;
+      uv[i * 2] = c / (gw - 1); uv[i * 2 + 1] = 1 - r / (gh - 1);
+    }
+    for (let r = 0; r < gh - 1; r++) for (let c = 0; c < gw - 1; c++) {
+      const x0 = c * cellM - W / 2, z0 = r * cellM - D / 2;
+      if (x0 > -inX && x0 + cellM < inX && z0 > -inZ && z0 + cellM < inZ) continue;   // covered by the detailed terrain
+      const a = r * gw + c; idx.push(a, a + gw, a + 1, a + 1, a + gw, a + gw + 1);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
+    g.computeVertexNormals();
+    let mat;
+    if (imagery && this.look === 'satellite') { const t = new THREE.CanvasTexture(imagery); t.colorSpace = THREE.SRGBColorSpace; mat = new THREE.MeshLambertMaterial({ map: t }); }
+    else mat = new THREE.MeshLambertMaterial({ color: 0x9aa58a });
+    this.far = new THREE.Mesh(g, mat); this.far.userData.grid = far; this.world.add(this.far);
+  }
+  // world position (metres, true scale) of a point given in the far grid's coordinates
+  farXYZ(c, r, lift = 0) {
+    const f = this.far.userData.grid, { gw, gh, elev, cellM } = f;
+    const cc = Math.min(Math.max(c, 0), gw - 1.001), rr = Math.min(Math.max(r, 0), gh - 1.001), c0 = cc | 0, r0 = rr | 0, a = cc - c0, b = rr - r0, i = r0 * gw + c0;
+    const e = j => Math.max(elev[j], 0);
+    const h = e(i) * (1 - a) * (1 - b) + e(i + 1) * a * (1 - b) + e(i + gw) * (1 - a) * b + e(i + gw + 1) * a * b;
+    return [c * cellM - (gw - 1) * cellM / 2, h - this.base + lift, r * cellM - (gh - 1) * cellM / 2];
+  }
+
+  /* ---------- the view from a spot: eye height, look around ---------- */
+  enterEye(c, r, yaw = 0) {
+    this.mode = 'eye'; this.ctl.enabled = false;
+    this.eye = { yaw, pitch: -2 * Math.PI / 180, fov: 60 };
+    this.scene.fog = new THREE.Fog(0xc9d8e4, 4000, 90000);
+    this.scene.background = new THREE.Color(0xb7cfe4);
+    this.sun.position.set(-30000, 40000, -20000);
+    this.cam.near = 0.5; this.cam.far = 150000;
+    this.placeEye(c, r);
+  }
+  placeEye(c, r) {
+    this.eyeAt = [c, r];
+    // eye height above the highest ground right around you, so a nearby hump doesn't block the view
+    let top = -Infinity; for (const dc of [-0.7, 0, 0.7]) for (const dr of [-0.7, 0, 0.7]) top = Math.max(top, this.hAt(c + dc, r + dr));
+    const p = this.pos(c, r); p.y = top + 1.8; this.cam.position.copy(p);
+    this.applyLook();
+    this.onMove?.(c, r);
+  }
+  applyLook() {
+    const { yaw, pitch, fov } = this.eye, cp = Math.cos(pitch);
+    const t = this.cam.position.clone().add(new THREE.Vector3(Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp));
+    this.cam.fov = fov; this.cam.updateProjectionMatrix(); this.cam.lookAt(t);
+    this.onLook?.(yaw, fov);
+  }
+  exitEye() {
+    this.mode = 'world'; this.ctl.enabled = true; this.scene.fog = null;
+    this.scene.background = new THREE.Color(0xc9d6de); this.cam.fov = 42; this.cam.updateProjectionMatrix();
+  }
+  // walk forward/back along the view direction (metres), staying on the detailed terrain
+  walk(m) {
+    const { yaw } = this.eye, [c, r] = this.eyeAt, cell = this.grid.cellM;
+    const nc = Math.min(Math.max(c + Math.sin(yaw) * m / cell, 0), this.grid.gw - 1), nr = Math.min(Math.max(r - Math.cos(yaw) * m / cell, 0), this.grid.gh - 1);
+    this.placeEye(nc, nr);
+  }
+  // where on the terrain a screen point lands -> grid [col,row], or null
+  pickAt(clientX, clientY) {
+    const rect = this.R.domElement.getBoundingClientRect();
+    const v = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.ray.setFromCamera(v, this.cam); this.ray.far = Infinity;
+    const hit = this.ray.intersectObject(this.terrain)[0];
+    if (!hit) return null;
+    const p = hit.point;          // the terrain group is scaled in y only, so x/z are true metres
+    return [(p.x + this.Wm / 2) / this.grid.cellM, (p.z + this.Dm / 2) / this.grid.cellM];
+  }
+  bindPointer() {
+    const el = this.R.domElement, pts = new Map();
+    let down = null, pinch = null;
+    el.addEventListener('pointerdown', e => {
+      pts.set(e.pointerId, [e.clientX, e.clientY]);
+      down = { x: e.clientX, y: e.clientY, moved: false, yaw: this.eye?.yaw, pitch: this.eye?.pitch };
+      if (pts.size === 2 && this.mode === 'eye') { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), fov: this.eye.fov }; }
+      if (this.mode === 'eye') el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId)) return;
+      pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (!down) return;
+      const dx = e.clientX - down.x, dy = e.clientY - down.y;
+      if (Math.hypot(dx, dy) > 6) down.moved = true;
+      if (this.mode !== 'eye') return;
+      if (pinch && pts.size === 2) {
+        const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        this.eye.fov = Math.min(90, Math.max(12, pinch.fov * pinch.d / d)); this.applyLook(); return;
+      }
+      // drag the view like a photo: drag right turns left
+      const k = (this.eye.fov / 60) * 0.0045;
+      this.eye.yaw = down.yaw - dx * k;
+      this.eye.pitch = Math.max(-1.3, Math.min(1.3, down.pitch + dy * k));
+      this.applyLook();
+    });
+    const up = e => {
+      const was = down; pts.delete(e.pointerId); if (pts.size < 2) pinch = null;
+      if (pts.size === 0) down = null;
+      if (!was || was.moved) return;
+      // a tap: walk there (in the view) or pick the spot (when picking)
+      const at = (this.mode === 'eye' || this.pickMode) ? this.pickAt(e.clientX, e.clientY) : null;
+      if (!at) return;
+      if (this.mode === 'eye') this.placeEye(at[0], at[1]); else this.onPick?.(at[0], at[1]);
+    };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', e => { pts.delete(e.pointerId); down = null; pinch = null; });
+    el.addEventListener('wheel', e => { if (this.mode !== 'eye') return; e.preventDefault(); this.eye.fov = Math.min(90, Math.max(12, this.eye.fov * (e.deltaY > 0 ? 1.08 : 0.92))); this.applyLook(); }, { passive: false });
+    addEventListener('keydown', e => {
+      if (this.mode !== 'eye' || /input|select|textarea/i.test(e.target.tagName)) return;
+      const step = { ArrowLeft: -0.08, ArrowRight: 0.08 }[e.key];
+      if (step) { this.eye.yaw += step; this.applyLook(); e.preventDefault(); }
+      if (e.key === 'ArrowUp' || e.key === 'w') { this.walk(30); e.preventDefault(); }
+      if (e.key === 'ArrowDown' || e.key === 's') { this.walk(-30); e.preventDefault(); }
+    });
+  }
   snapshot() { return this.R.domElement.toDataURL('image/jpeg', 0.85); }
 }
