@@ -455,7 +455,7 @@ async function startEye(lat, lon) {
   // the satellite images and peak names fill in when they arrive
   prog.set('img', 'run', 'loading…');
   Promise.all([loadImagery(nearR, 4096, ac.signal, 300), loadImagery(farR, 2048, ac.signal, 120)]).then(([a, b]) => {
-    if (eye !== me) return; me.nearImg = a; me.farImg = b;
+    if (eye !== me) return; me.nearImg = a; me.farImg = b; me.fx.setImages(a, b);
     prog.set('img', a ? 'ok' : 'warn', a ? 'done' : 'not available');
     if (st.look === 'satellite' && a) buildEye();
     plantTrees(me);
@@ -678,4 +678,4 @@ document.querySelectorAll('.exports button').forEach(b => b.onclick = async () =
   if (q.has('route') || q.has('bbox')) history.replaceState(null, '', location.pathname);
 }
 
-window.hike3d = { st, viewer, map, openRegion, pickResult };
+window.hike3d = { st, viewer, map, openRegion, pickResult, get eye() { return eye; } };

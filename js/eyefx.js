@@ -96,6 +96,7 @@ export class EyeFX {
       const s = new THREE.Scene(), sk = this.sky.clone(); sk.material = this.sky.material; s.add(sk);
       const rt = this.pmrem.fromScene(s, 0, 1, 500000);
       this.env?.dispose(); this.env = rt; this.waterMat.envMap = rt.texture; this.waterMat.needsUpdate = true;
+      if (this.sea) { this.sea.material.envMap = rt.texture; this.sea.material.needsUpdate = true; }
     }, 120);
     return { alt, az };
   }
@@ -118,16 +119,12 @@ export class EyeFX {
     if (this.trees) this.trees.material.emissiveIntensity = k * 1.6;
   }
 
-  // sea (everything at sea level) plus lakes: rings of [col,row] in the detailed grid
+  // sea plus lakes: rings of [col,row] in the detailed grid
   setWater(lakes) {
     for (const m of this.waterMeshes || []) { this.group.remove(m); m.geometry.dispose(); }
-    this.waterMeshes = [];
+    this.waterMeshes = []; this.lakes = lakes || [];
     const v = this.v, g = v.grid;
-    if (g.minElev <= 0.5) {      // the sea is in view: a plane just above sea level, out to the horizon
-      const sea = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000), this.waterMat);
-      sea.rotation.x = -Math.PI / 2; sea.position.y = -v.base + 0.6; sea.receiveShadow = true;
-      this.group.add(sea); this.waterMeshes.push(sea);
-    }
+    this.buildSea();
     for (const ring of lakes || []) {
       if (ring.length < 4) continue;
       // lake level: the low end of the elevations around the shore
@@ -224,6 +221,65 @@ export class EyeFX {
     this.group.add(this.detail);
   }
 
+  // satellite photos (detailed and distant) let the sea tell real water from low farmland
+  setImages(near, far) { this.imgs = { near, far }; this.buildSea(); }
+
+  // The sea is one big plane just above sea level, but low land (deltas, dyked farmland, river
+  // flats) sits at about the same height and would be flooded. So the plane gets a mask: water
+  // only where the ground is at sea level AND the photo looks like water (or OSM maps water there).
+  buildSea() {
+    this.waterMeshes = (this.waterMeshes || []).filter(m => m !== this.sea);
+    if (this.sea) { this.group.remove(this.sea); this.sea.geometry.dispose(); this.sea.material.dispose(); this.seaMask?.dispose(); this.sea = null; }
+    const v = this.v, g = v.grid, fg = v.far?.userData.grid;
+    const lowNear = g.minElev <= 1.5, lowFar = fg ? (fg.minElev ?? fg.elev.reduce((a, b) => Math.min(a, b), Infinity)) : Infinity;
+    if (!lowNear && !(lowFar <= 1.5)) return;
+    // the mask covers the distant grid (or the detailed one if that's all there is), centred on the origin
+    const box = fg ? { W: (fg.gw - 1) * fg.cellM, D: (fg.gh - 1) * fg.cellM } : { W: v.Wm, D: v.Dm };
+    const N = this.mobile ? 512 : 900, cv = document.createElement('canvas'); cv.width = cv.height = N;
+    const ctx = cv.getContext('2d'), out = ctx.createImageData(N, N), o = out.data;
+    const pix = img => { if (!img) return null; const c = img.getContext ? img : null; if (!c) return null;
+      try { return { w: img.width, h: img.height, d: c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, img.width, img.height).data }; } catch { return null; } };
+    const P = { near: pix(this.imgs?.near), far: pix(this.imgs?.far) };
+    const hx = v.Wm / 2, hz = v.Dm / 2;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const x = (i + 0.5) / N * box.W - box.W / 2, z = (j + 0.5) / N * box.D - box.D / 2;
+      const inNear = Math.abs(x) < hx && Math.abs(z) < hz;
+      let elev, img, u, w;
+      if (inNear) { elev = v.hAt((x + hx) / g.cellM, (z + hz) / g.cellM) + v.base; img = P.near; u = (x + hx) / v.Wm; w = (z + hz) / v.Dm; }
+      else if (fg) { const c = (x + box.W / 2) / fg.cellM, r = (z + box.D / 2) / fg.cellM; elev = sampleGrid(fg, c, r); img = P.far; u = (x + box.W / 2) / box.W; w = (z + box.D / 2) / box.D; }
+      else continue;
+      let sea = elev <= 1.5;
+      if (sea && img) {
+        const k = (Math.min(img.h - 1, (w * img.h) | 0) * img.w + Math.min(img.w - 1, (u * img.w) | 0)) * 4;
+        const R = img.d[k], G = img.d[k + 1], B = img.d[k + 2];
+        if (img.d[k + 3] < 128) sea = elev < -1;     // a hole in the photo: only clearly below sea level (sea floor data)
+        else sea = (B >= G * 0.85 && B > R * 1.05 && R + G + B < 420) || R + G + B < 70;
+      } else if (sea) sea = elev < -1;            // no photo yet: only the sea floor, not low farmland
+      o[(j * N + i) * 4 + 1] = sea ? 255 : 0; o[(j * N + i) * 4 + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+    // water OSM maps at sea level (river mouths, tidal channels) counts as sea
+    const sx = N / box.W, sz = N / box.D;
+    ctx.fillStyle = '#0f0';
+    for (const ring of this.lakes || []) {
+      if (ring.length < 4) continue;
+      const lvl = Math.min(...ring.map(([c, r]) => v.hAt(c, r))) + v.base; if (lvl > 3) continue;
+      ctx.beginPath(); ring.forEach(([c, r], n) => { const X = (c * g.cellM - hx + box.W / 2) * sx, Z = (r * g.cellM - hz + box.D / 2) * sz; n ? ctx.lineTo(X, Z) : ctx.moveTo(X, Z); }); ctx.fill();
+    }
+    // soften the edges, and drop single stray pixels
+    const sm = document.createElement('canvas'); sm.width = sm.height = N;
+    const c2 = sm.getContext('2d'); c2.filter = 'blur(1.2px)'; c2.drawImage(cv, 0, 0);
+    this.seaMask = new THREE.CanvasTexture(sm); this.seaMask.channel = 1;
+    this.seaMask.wrapS = this.seaMask.wrapT = THREE.ClampToEdgeWrapping;   // beyond the map: same as its edge
+    const mat = this.waterMat.clone(); mat.alphaMap = this.seaMask; mat.alphaTest = 0.5; mat.envMap = this.waterMat.envMap;
+    const geo = new THREE.PlaneGeometry(160000, 160000); geo.rotateX(-Math.PI / 2);
+    const p = geo.attributes.position, uv1 = new Float32Array(p.count * 2);
+    for (let n = 0; n < p.count; n++) { uv1[n * 2] = (p.getX(n) + box.W / 2) / box.W; uv1[n * 2 + 1] = 1 - (p.getZ(n) + box.D / 2) / box.D; }
+    geo.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
+    this.sea = new THREE.Mesh(geo, mat); this.sea.position.y = -v.base + 0.6; this.sea.receiveShadow = true;
+    this.group.add(this.sea); this.waterMeshes.push(this.sea);
+  }
+
   update() {
     const t = (performance.now() - this.t0) / 1000;
     this.sky.position.copy(this.v.cam.position);
@@ -240,6 +296,7 @@ export class EyeFX {
     v.world.remove(this.group);
     this.trees?.geometry.dispose(); this.detail?.geometry.dispose();
     for (const m of this.waterMeshes || []) m.geometry.dispose();
+    this.sea?.material.dispose(); this.seaMask?.dispose();
     this.waterMat.dispose(); this.normals.dispose(); this.env?.dispose(); this.pmrem.dispose();
     R.toneMapping = this.prev.tone; R.toneMappingExposure = this.prev.exp;
     v.scene.background = this.prev.bg; v.scene.fog = null;
@@ -268,4 +325,9 @@ function mergeSimple(geos, colors) {
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   return out;
+}
+
+function sampleGrid(f, c, r) {
+  const cc = Math.min(Math.max(c, 0), f.gw - 1.001), rr = Math.min(Math.max(r, 0), f.gh - 1.001), c0 = cc | 0, r0 = rr | 0, a = cc - c0, b = rr - r0, i = r0 * f.gw + c0;
+  return (f.elev[i] * (1 - a) + f.elev[i + 1] * a) * (1 - b) + (f.elev[i + f.gw] * (1 - a) + f.elev[i + f.gw + 1] * a) * b;
 }
