@@ -158,3 +158,4 @@ path.area-box{cursor:move}
 .picking #map,.picking #v3 canvas{cursor:crosshair}
 #eyeBtn[aria-pressed=true]{background:var(--dark);color:#fff}
 .eyecone{width:60px;height:60px;transform-origin:30px 30px;pointer-events:none}
+.timechip{display:flex;align-items:center;gap:8px;font-size:13px;padding:0 10px;min-height:36px}.timechip input{width:120px}

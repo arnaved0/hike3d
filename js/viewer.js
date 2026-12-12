@@ -23,7 +23,7 @@ export class Viewer {
     this.ray = new THREE.Raycaster(); this.frame = 0;
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
-    const loop = () => { if (this.mode !== 'eye') this.ctl.update(); this.R.render(this.scene, this.cam); this.drawLabels(); this.frame++; };
+    const loop = () => { if (this.mode !== 'eye') this.ctl.update(); this.onFrame?.(); this.R.render(this.scene, this.cam); this.drawLabels(); this.frame++; };
     this.bindPointer();
     R.setAnimationLoop(loop);
   }
@@ -234,9 +234,7 @@ export class Viewer {
   enterEye(c, r, yaw = 0) {
     this.mode = 'eye'; this.ctl.enabled = false;
     this.eye = { yaw, pitch: -2 * Math.PI / 180, fov: 60 };
-    this.scene.fog = new THREE.Fog(0xc9d8e4, 4000, 90000);
-    this.scene.background = new THREE.Color(0xb7cfe4);
-    this.sun.position.set(-30000, 40000, -20000);
+    if (!this.scene.fog) this.scene.fog = new THREE.Fog(0xc9d8e4, 4000, 90000);
     this.cam.near = 0.5; this.cam.far = 150000;
     this.placeEye(c, r);
   }

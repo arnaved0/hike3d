@@ -110,6 +110,7 @@
         <div id="eyeBar" class="eyebar" hidden>
           <button id="eyeBack" class="sm">‹ Back to 3D model</button>
           <span id="eyeInfo" class="chip"></span>
+          <label class="chip timechip" title="Time of day at this spot (approximate local time)">Time <input id="eyeTime" type="range" min="4" max="22" step="0.25" value="13"><output id="eyeTimeV"></output></label>
           <span class="eyehint">Drag to look around · pinch or scroll to zoom · tap the ground to walk there</span>
         </div>
         <div class="vbar left">
@@ -148,6 +149,6 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
-<script type="module" src="js/app.js?v=20261211b"></script>
+<script type="module" src="js/app.js?v=20261212a"></script>
 </body>
 </html>

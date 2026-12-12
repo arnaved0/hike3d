@@ -1,5 +1,6 @@
 import { Viewer } from './viewer.js';
-import { search, trailsInRegion, trailForResult, peaksIn, SAC, hooks } from './osm.js';
+import { search, trailsInRegion, trailForResult, peaksIn, lakesIn, SAC, hooks } from './osm.js';
+import { EyeFX } from './eyefx.js';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 import { decode, linkFor } from './polyline.js';
@@ -434,15 +435,30 @@ async function startEye(lat, lon) {
   me.peaks = st.peaks.slice();
   document.body.classList.add('eye-mode'); $('eyeBar').hidden = false; $('empty3d').hidden = true;
   if (small()) showPane('3d');
+  me.fx = new EyeFX(viewer, { mobile: small() });
+  viewer.onFrame = () => me.fx?.update();
+  prog.add('trees', 'Trees', 'after the satellite image'); prog.add('water', 'Water', 'loading…');
   buildEye();
   const [c, r] = me.near.toGrid(lat, lon);
   viewer.enterEye(c, r, me.yaw);
+  // time of day: now at this spot (approximate local time from the longitude)
+  me.tz = Math.round(lon / 15);
+  const now = new Date(), hr = ((now.getUTCHours() + now.getUTCMinutes() / 60 + me.tz) % 24 + 24) % 24;
+  $('eyeTime').value = Math.min(22, Math.max(4, Math.round(hr * 4) / 4)); applyTime();
+  lakesIn(nearR, ac.signal).then(rings => {
+    if (eye !== me) return;
+    me.lakes = rings.map(ring => ring.map(([la, lo]) => me.near.toGrid(la, lo)));
+    me.fx.setWater(me.lakes); prog.set('water', 'ok', me.lakes.length ? `sea and ${me.lakes.length} lake${me.lakes.length > 1 ? 's' : ''}` : 'done');
+  }).catch(e => { if (e.name !== 'AbortError' && eye === me) { me.fx.setWater([]); prog.set('water', 'warn', 'lakes unavailable (servers busy)'); } });
+  me.fx.setWater([]);
+  loadDetail(me);
   // the satellite images and peak names fill in when they arrive
   prog.set('img', 'run', 'loading…');
   Promise.all([loadImagery(nearR, 4096, ac.signal, 300), loadImagery(farR, 2048, ac.signal, 120)]).then(([a, b]) => {
     if (eye !== me) return; me.nearImg = a; me.farImg = b;
     prog.set('img', a ? 'ok' : 'warn', a ? 'done' : 'not available');
     if (st.look === 'satellite' && a) buildEye();
+    plantTrees(me);
   }).catch(e => { if (e.name !== 'AbortError') prog.set('img', 'warn', 'not available'); });
   prog.set('peaks', 'run', 'loading…');
   peaksIn(farR, ac.signal).then(p => { if (eye !== me) return; me.peaks = p; prog.set('peaks', 'ok', `${p.length} found`); eyeLabels(); })
@@ -453,17 +469,27 @@ function buildEye() {
   const look = st.look === 'satellite' && !me.nearImg ? 'relief' : st.look;
   viewer.setTerrain(me.near, look, me.nearImg, 1, false, { skirt: false });
   viewer.setFar(me.far, me.farImg);
-  // highlighted trails, cut to the detailed area
-  const sel = $('plain').checked ? [] : selectedTrails(), g = me.near;
+  if (me.fx) { viewer.world.add(me.fx.group); me.fx.shadows(); }
+  eyeTrails();
+  eyeLabels();
+  if (viewer.eyeAt) viewer.placeEye(...viewer.eyeAt);
+}
+// highlighted trails as a thin line on the ground: cut to the detailed area, and left out for
+// the few metres around you (right under your feet it would fill the view)
+function eyeTrails() {
+  const me = eye; if (!me?.near) return;
+  const sel = $('plain').checked ? [] : selectedTrails(), g = me.near, at = viewer.eyeAt, clear = 35 / g.cellM;
   const lines = [];
   for (const t of sel) for (const l of t.lines) {
     let cur = [];
-    for (const [la, lo] of l) { const [c, r] = g.toGrid(la, lo); if (c >= 0 && r >= 0 && c <= g.gw - 1 && r <= g.gh - 1) cur.push([c, r]); else { if (cur.length > 1) lines.push(cur); cur = []; } }
+    for (const [la, lo] of l) {
+      const [c, r] = g.toGrid(la, lo);
+      const ok = c >= 0 && r >= 0 && c <= g.gw - 1 && r <= g.gh - 1 && !(at && Math.hypot(c - at[0], r - at[1]) < clear);
+      if (ok) cur.push([c, r]); else { if (cur.length > 1) lines.push(cur); cur = []; }
+    }
     if (cur.length > 1) lines.push(cur);
   }
-  viewer.setTrails([{ color: hl(), lines }], 0.6, 0.5);   // a thin line on the ground at eye level
-  eyeLabels();
-  if (viewer.eyeAt) viewer.placeEye(...viewer.eyeAt);
+  viewer.setTrails([{ color: hl(), lines }], 0.6, 0.5);
 }
 function eyeLabels() {
   const me = eye; if (!me?.near || !viewer.far) return;
@@ -488,10 +514,47 @@ viewer.onMove = (c, r) => {
   if (!eyeMark) eyeMark = L.marker(ll, { interactive: false, icon: L.divIcon({ className: '', iconSize: [60, 60], iconAnchor: [30, 30], html: '<svg class="eyecone" viewBox="0 0 60 60"><path d="M30 30 L16 3 A30 30 0 0 1 44 3 Z" fill="rgba(217,59,43,.45)"/><circle cx="30" cy="30" r="6" fill="#d93b2b" stroke="#fff" stroke-width="2"/></svg>' }) }).addTo(map);
   else eyeMark.setLatLng(ll);
   if (!small()) map.panTo(ll, { animate: true });
-  eyeLabels(); viewer.onLook(eye.yaw ?? 0);
+  eyeLabels(); eyeTrails(); viewer.onLook(eye.yaw ?? 0);
+  if (eye.fx) {
+    applyTime();
+    clearTimeout(eye.moveT);
+    const me = eye;
+    me.moveT = setTimeout(() => {
+      if (eye !== me) return;
+      if (me.treesAt && haversine(me.treesAt, ll) > 400) plantTrees(me);
+      if (me.detailAt && haversine(me.detailAt, ll) > 700) loadDetail(me);
+    }, 600);
+  }
 };
+function applyTime() {
+  const me = eye; if (!me?.fx) return;
+  const h = +$('eyeTime').value, hh = Math.floor(h), mm = Math.round((h - hh) * 60);
+  $('eyeTimeV').textContent = `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`;
+  const now = new Date(), here = viewer.eyeAt ? me.near.fromGrid(...viewer.eyeAt) : [me.lat, me.lon];
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0) + (h - me.tz) * 3600000);
+  me.fx.setTime(d, here[0], here[1]);
+}
+$('eyeTime').oninput = applyTime;
+function plantTrees(me) {
+  if (eye !== me || !me.fx || !me.nearImg || !viewer.eyeAt) { if (eye === me && !me.nearImg) prog.set('trees', 'warn', 'no satellite image'); return; }
+  const [c, r] = viewer.eyeAt;
+  const n = me.fx.setTrees(me.nearImg, c, r, small() ? 900 : 1300);
+  me.treesAt = me.near.fromGrid(c, r);
+  prog.set('trees', 'ok', n ? `${n.toLocaleString()} around you` : 'no forest nearby');
+}
+function loadDetail(me) {
+  if (eye !== me) return;
+  const here = viewer.eyeAt ? me.near.fromGrid(...viewer.eyeAt) : [me.lat, me.lon];
+  const box = regionAround(here[0], here[1], small() ? 1.6 : 2.4);
+  me.detailAt = here;
+  loadImagery(box, small() ? 1536 : 2560, me.ac.signal, 140).then(img => {
+    if (eye !== me || !img) return;
+    const [c0, r0] = me.near.toGrid(box.N, box.W), [c1, r1] = me.near.toGrid(box.S, box.E);
+    me.fx.setDetail(img, { c0, r0, c1, r1 });
+  }).catch(() => {});
+}
 function leaveEye(restore = true) {
-  eye?.ac.abort(); eye = null;
+  eye?.ac.abort(); eye?.fx?.dispose(); viewer.onFrame = null; eye = null;
   if (eyeMark) { map.removeLayer(eyeMark); eyeMark = null; }
   document.body.classList.remove('eye-mode'); $('eyeBar').hidden = true;
   viewer.exitEye(); viewer.eyeAt = null; prog.hide();

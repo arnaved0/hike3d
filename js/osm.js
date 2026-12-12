@@ -205,3 +205,14 @@ export async function peaksIn(r, signal) {
   const d = await overpass(q, signal);
   return d.elements.map(e => ({ name: e.tags.name, lat: e.lat, lon: e.lon, ele: e.tags.ele ? Math.round(parseFloat(e.tags.ele)) : null }));
 }
+
+// lake outlines in an area (optional: none if the servers are busy)
+export async function lakesIn(r, signal) {
+  const q = `[out:json][timeout:25];(way["natural"="water"](${bb(r)});relation["natural"="water"](${bb(r)}););out geom;`;
+  const d = await overpass(q, signal), out = [];
+  for (const el of d.elements) {
+    if (el.type === 'way') out.push(...geoms(el.geometry));
+    else if (el.type === 'relation') out.push(...chain((el.members || []).filter(m => m.type === 'way' && m.role !== 'inner' && m.geometry).flatMap(m => geoms(m.geometry))));
+  }
+  return out;
+}
