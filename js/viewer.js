@@ -101,19 +101,19 @@ export class Viewer {
     return new THREE.Vector3(c * this.grid.cellM - this.Wm / 2, this.hAt(c, r) + lift, r * this.grid.cellM - this.Dm / 2);
   }
   // trails: [{lines: [[[col,row],...]], color}]
-  setTrails(trails, radM) {
+  setTrails(trails, radM, liftM) {
     this.clearGroup(this.trailGroup);
     if (!this.grid) return;
-    const rad = radM || Math.max(this.Wm, this.Dm) / 900;
+    const rad = radM || Math.max(this.Wm, this.Dm) / 900, lift = liftM ?? rad * 1.5;
     for (const t of trails) for (const line of t.lines) {
       if (line.length < 2) continue;
       // resample to ~ half a cell so the tube hugs the ground
       const pts = [];
       for (let i = 0; i < line.length - 1; i++) {
         const [a, b] = [line[i], line[i + 1]], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2));
-        for (let k = 0; k < n; k++) pts.push(this.pos(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n, rad * 1.5));
+        for (let k = 0; k < n; k++) pts.push(this.pos(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n, lift));
       }
-      const l = line[line.length - 1]; pts.push(this.pos(l[0], l[1], rad * 1.5));
+      const l = line[line.length - 1]; pts.push(this.pos(l[0], l[1], lift));
       if (pts.length < 2) continue;
       const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0);
       const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(pts.length * 2, 6000), rad, 6, false), new THREE.MeshBasicMaterial({ color: t.color }));

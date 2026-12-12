@@ -461,7 +461,7 @@ function buildEye() {
     for (const [la, lo] of l) { const [c, r] = g.toGrid(la, lo); if (c >= 0 && r >= 0 && c <= g.gw - 1 && r <= g.gh - 1) cur.push([c, r]); else { if (cur.length > 1) lines.push(cur); cur = []; } }
     if (cur.length > 1) lines.push(cur);
   }
-  viewer.setTrails([{ color: hl(), lines }], 1.2);
+  viewer.setTrails([{ color: hl(), lines }], 0.6, 0.5);   // a thin line on the ground at eye level
   eyeLabels();
   if (viewer.eyeAt) viewer.placeEye(...viewer.eyeAt);
 }
