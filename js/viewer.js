@@ -240,17 +240,44 @@ export class Viewer {
   }
   placeEye(c, r) {
     this.eyeAt = [c, r];
+    this.beforePlace?.(c, r);
+    const p = this.pos(c, r), G = (x, z) => this.groundAt ? this.groundAt(x, z) : this.hAt((x + this.Wm / 2) / this.grid.cellM, (z + this.Dm / 2) / this.grid.cellM);
     // eye height above the highest ground right around you, so a nearby hump doesn't block the view
-    let top = -Infinity; for (const dc of [-0.7, 0, 0.7]) for (const dr of [-0.7, 0, 0.7]) top = Math.max(top, this.hAt(c + dc, r + dr));
-    const p = this.pos(c, r); p.y = top + 1.8; this.cam.position.copy(p);
+    const d = this.groundAt ? 1.5 : 0.7 * this.grid.cellM;
+    let top = -Infinity; for (const dx of [-d, 0, d]) for (const dz of [-d, 0, d]) top = Math.max(top, G(p.x + dx, p.z + dz));
+    this.eyeFeet = new THREE.Vector3(p.x, G(p.x, p.z), p.z);
+    this.eyeHead = top + 1.7;
     this.applyLook();
     this.onMove?.(c, r);
   }
+  // 1st person: the camera is your eyes. 3rd person: it follows behind and above you
   applyLook() {
-    const { yaw, pitch, fov } = this.eye, cp = Math.cos(pitch);
-    const t = this.cam.position.clone().add(new THREE.Vector3(Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp));
-    this.cam.fov = fov; this.cam.updateProjectionMatrix(); this.cam.lookAt(t);
+    const { yaw, pitch, fov, third, dist = 7 } = this.eye, cp = Math.cos(pitch);
+    const dir = new THREE.Vector3(Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
+    const f = this.eyeFeet;
+    if (third && f) {
+      const target = f.clone(); target.y += 1.4;
+      const cam = target.clone().addScaledVector(dir, -dist);
+      const g = this.groundAt ? this.groundAt(cam.x, cam.z) : this.hAt((cam.x + this.Wm / 2) / this.grid.cellM, (cam.z + this.Dm / 2) / this.grid.cellM);
+      cam.y = Math.max(cam.y, g + 0.5);
+      this.cam.position.copy(cam);
+      this.cam.fov = fov; this.cam.updateProjectionMatrix();
+      this.cam.lookAt(target.x + dir.x * 2, target.y + 0.3 + dir.y * 2, target.z + dir.z * 2);
+    } else {
+      if (f) this.cam.position.set(f.x, this.eyeHead, f.z);
+      this.cam.fov = fov; this.cam.updateProjectionMatrix(); this.cam.lookAt(this.cam.position.clone().add(dir));
+    }
+    if (this.hiker) {
+      this.hiker.visible = !!third && !!f;
+      if (f) { this.hiker.position.copy(f); this.hiker.rotation.y = -yaw; }
+    }
     this.onLook?.(yaw, fov);
+  }
+  setThird(on) {
+    if (!this.eye) return;
+    this.eye.third = on;
+    this.eye.pitch = on ? -0.32 : -0.03;
+    this.applyLook();
   }
   exitEye() {
     this.mode = 'world'; this.ctl.enabled = true; this.scene.fog = null;
@@ -278,7 +305,7 @@ export class Viewer {
     el.addEventListener('pointerdown', e => {
       pts.set(e.pointerId, [e.clientX, e.clientY]);
       down = { x: e.clientX, y: e.clientY, moved: false, yaw: this.eye?.yaw, pitch: this.eye?.pitch };
-      if (pts.size === 2 && this.mode === 'eye') { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), fov: this.eye.fov }; }
+      if (pts.size === 2 && this.mode === 'eye') { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), fov: this.eye.fov, dist: this.eye.dist ?? 7 }; }
       if (this.mode === 'eye') el.setPointerCapture(e.pointerId);
     });
     el.addEventListener('pointermove', e => {
@@ -290,12 +317,14 @@ export class Viewer {
       if (this.mode !== 'eye') return;
       if (pinch && pts.size === 2) {
         const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-        this.eye.fov = Math.min(90, Math.max(12, pinch.fov * pinch.d / d)); this.applyLook(); return;
+        if (this.eye.third) this.eye.dist = Math.min(60, Math.max(2.5, pinch.dist * pinch.d / d));
+        else this.eye.fov = Math.min(90, Math.max(12, pinch.fov * pinch.d / d));
+        this.applyLook(); return;
       }
       // drag the view like a photo: drag right turns left
       const k = (this.eye.fov / 60) * 0.0045;
       this.eye.yaw = down.yaw - dx * k;
-      this.eye.pitch = Math.max(-1.3, Math.min(1.3, down.pitch + dy * k));
+      this.eye.pitch = Math.max(-1.3, Math.min(this.eye.third ? 0.45 : 1.3, down.pitch + dy * k));
       this.applyLook();
     });
     const up = e => {
@@ -308,13 +337,15 @@ export class Viewer {
       if (this.mode === 'eye') this.placeEye(at[0], at[1]); else this.onPick?.(at[0], at[1]);
     };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', e => { pts.delete(e.pointerId); down = null; pinch = null; });
-    el.addEventListener('wheel', e => { if (this.mode !== 'eye') return; e.preventDefault(); this.eye.fov = Math.min(90, Math.max(12, this.eye.fov * (e.deltaY > 0 ? 1.08 : 0.92))); this.applyLook(); }, { passive: false });
+    el.addEventListener('wheel', e => { if (this.mode !== 'eye') return; e.preventDefault(); const k = e.deltaY > 0 ? 1.08 : 0.92;
+      if (this.eye.third) this.eye.dist = Math.min(60, Math.max(2.5, (this.eye.dist ?? 7) * k)); else this.eye.fov = Math.min(90, Math.max(12, this.eye.fov * k));
+      this.applyLook(); }, { passive: false });
     addEventListener('keydown', e => {
       if (this.mode !== 'eye' || /input|select|textarea/i.test(e.target.tagName)) return;
       const step = { ArrowLeft: -0.08, ArrowRight: 0.08 }[e.key];
       if (step) { this.eye.yaw += step; this.applyLook(); e.preventDefault(); }
-      if (e.key === 'ArrowUp' || e.key === 'w') { this.walk(30); e.preventDefault(); }
-      if (e.key === 'ArrowDown' || e.key === 's') { this.walk(-30); e.preventDefault(); }
+      if (e.key === 'ArrowUp' || e.key === 'w') { this.walk(this.eye.third ? 8 : 30); e.preventDefault(); }
+      if (e.key === 'ArrowDown' || e.key === 's') { this.walk(this.eye.third ? -8 : -30); e.preventDefault(); }
     });
   }
   snapshot() { return this.R.domElement.toDataURL('image/jpeg', 0.85); }

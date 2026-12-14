@@ -1,6 +1,6 @@
 import { Viewer } from './viewer.js';
 import { search, trailsInRegion, trailForResult, peaksIn, lakesIn, SAC, hooks } from './osm.js';
-import { EyeFX } from './eyefx.js?v=20261212c';
+import { EyeFX } from './eyefx.js?v=20261214b';
 import { loadGrid, loadImagery } from './terrain.js';
 import { regionAround, regionOfLines, regionSizeKm, distToLine, haversine, inRegion } from './geo.js';
 import { decode, linkFor } from './polyline.js';
@@ -46,6 +46,8 @@ const prog = {
   render() {
     $('loadSteps').innerHTML = this.steps.map(s => `<li class="${s.state}"><span class="ic"></span><span class="lbl">${esc(s.label)}</span><span class="det">${esc(s.detail)}</span></li>`).join('');
     $('load').querySelector('.bar').classList.toggle('done', this.steps.every(x => x.state !== 'run'));
+    const done = this.steps.filter(x => x.state !== 'run').length, bad = this.steps.some(x => x.state === 'err' || x.state === 'warn');
+    $('loadCount').textContent = done < this.steps.length ? `${done} of ${this.steps.length}` : bad ? 'done, some parts missing' : 'done';
   },
   finish() {
     clearInterval(this.timer); this.timer = null; this.tick();
@@ -55,7 +57,13 @@ const prog = {
   },
   hide() { clearInterval(this.timer); this.timer = null; clearTimeout(this.hideT); $('load').hidden = true; }
 };
-$('loadClose').onclick = () => prog.hide();
+$('loadClose').onclick = e => { e.stopPropagation(); prog.hide(); };
+// shrink the panel to a pill (remembered), tap the pill to open it again
+let loadMin = false; try { loadMin = localStorage.getItem('loadMin') === '1'; } catch {}
+const setLoadMin = on => { loadMin = on; $('load').classList.toggle('min', on); $('loadMin').setAttribute('aria-label', on ? 'Show details' : 'Hide details'); try { localStorage.setItem('loadMin', on ? '1' : '0'); } catch {} };
+setLoadMin(loadMin);
+$('loadMin').onclick = e => { e.stopPropagation(); setLoadMin(!loadMin); };
+$('load').addEventListener('click', () => { if (loadMin) setLoadMin(false); });
 // busy-server messages go to whichever trail step is running
 hooks.onRetry = msg => {
   if (!msg) return;
@@ -437,8 +445,15 @@ async function startEye(lat, lon) {
   if (small()) showPane('3d');
   me.fx = new EyeFX(viewer, { mobile: small() });
   viewer.onFrame = () => me.fx?.update();
+  // the detailed ground around you, and you (seen in 3rd person)
+  me.ground = me.fx.addGround();
+  viewer.hiker = me.fx.hiker;
+  viewer.groundAt = (x, z) => me.fx.groundY(x, z);
+  viewer.beforePlace = (c, r) => { if (eye === me) { const p = viewer.pos(c, r); me.ground.ensure(p.x, p.z); } };
+  setPov(false);
   prog.add('trees', 'Trees', 'after the satellite image'); prog.add('water', 'Water', 'loading…');
   buildEye();
+  groundPaths(me);
   const [c, r] = me.near.toGrid(lat, lon);
   viewer.enterEye(c, r, me.yaw);
   // time of day: now at this spot (approximate local time from the longitude)
@@ -456,8 +471,9 @@ async function startEye(lat, lon) {
   prog.set('img', 'run', 'loading…');
   Promise.all([loadImagery(nearR, 4096, ac.signal, 300), loadImagery(farR, 2048, ac.signal, 120)]).then(([a, b]) => {
     if (eye !== me) return; me.nearImg = a; me.farImg = b; me.fx.setImages(a, b);
+    if (a && !me.detailImg) me.ground.setPhoto(a, { x0: -viewer.Wm / 2, z0: -viewer.Dm / 2, x1: viewer.Wm / 2, z1: viewer.Dm / 2 });
     prog.set('img', a ? 'ok' : 'warn', a ? 'done' : 'not available');
-    if (st.look === 'satellite' && a) buildEye();
+    if (st.look === 'satellite' && a) buildEye(); else if (viewer.eyeAt) viewer.placeEye(...viewer.eyeAt);
     plantTrees(me);
   }).catch(e => { if (e.name !== 'AbortError') { console.error(e); prog.set('img', 'warn', 'not available'); } });
   prog.set('peaks', 'run', 'loading…');
@@ -551,9 +567,15 @@ function loadDetail(me) {
     if (eye !== me || !img) return;
     const [c0, r0] = me.near.toGrid(box.N, box.W), [c1, r1] = me.near.toGrid(box.S, box.E);
     me.fx.setDetail(img, { c0, r0, c1, r1 });
+    // the sharper photo also dresses the ground under you
+    const cm = me.near.cellM;
+    me.detailImg = img;
+    me.ground.setPhoto(img, { x0: c0 * cm - viewer.Wm / 2, z0: r0 * cm - viewer.Dm / 2, x1: c1 * cm - viewer.Wm / 2, z1: r1 * cm - viewer.Dm / 2 });
+    if (viewer.eyeAt) viewer.placeEye(...viewer.eyeAt);
   }).catch(() => {});
 }
 function leaveEye(restore = true) {
+  viewer.hiker = null; viewer.groundAt = null; viewer.beforePlace = null;
   eye?.ac.abort(); eye?.fx?.dispose(); viewer.onFrame = null; eye = null;
   if (eyeMark) { map.removeLayer(eyeMark); eyeMark = null; }
   document.body.classList.remove('eye-mode'); $('eyeBar').hidden = true;
@@ -564,6 +586,21 @@ function leaveEye(restore = true) {
   }
 }
 $('eyeBack').onclick = () => leaveEye(true);
+// every trail in the area becomes a dirt path on the ground near you
+function groundPaths(me) {
+  if (!me.ground || !me.near) return;
+  const lines = [];
+  for (const t of st.trails || []) for (const l of t.lines || []) lines.push(l.map(([la, lo]) => me.near.toGrid(la, lo)));
+  me.ground.setPaths(lines);
+}
+// 1st / 3rd person
+function setPov(third) {
+  for (const b of $('eyePov').querySelectorAll('button')) b.setAttribute('aria-pressed', String((b.dataset.p === '3') === third));
+  $('eyeHint').textContent = third ? 'Drag to look around you · pinch or scroll to move the camera in and out · tap the ground to walk there'
+    : 'Drag to look around · pinch or scroll to zoom · tap the ground to walk there';
+  if (viewer.eye) viewer.setThird(third);
+}
+$('eyePov').onclick = e => { const b = e.target.closest('button'); if (b && eye) setPov(b.dataset.p === '3'); };
 
 /* map / 3D tabs on phones */
 function showPane(v) {

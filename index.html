@@ -111,7 +111,11 @@
           <button id="eyeBack" class="sm">‹ Back to 3D model</button>
           <span id="eyeInfo" class="chip"></span>
           <label class="chip timechip" title="Time of day at this spot (approximate local time)">Time <input id="eyeTime" type="range" min="4" max="22" step="0.25" value="13"><output id="eyeTimeV"></output></label>
-          <span class="eyehint">Drag to look around · pinch or scroll to zoom · tap the ground to walk there</span>
+          <div class="seg sm" id="eyePov" role="group" aria-label="Camera">
+            <button data-p="1" aria-pressed="true">1st person</button>
+            <button data-p="3" aria-pressed="false">3rd person</button>
+          </div>
+          <span class="eyehint" id="eyeHint">Drag to look around · pinch or scroll to zoom · tap the ground to walk there</span>
         </div>
         <div class="vbar left">
           <div class="seg sm" id="vmode">
@@ -140,7 +144,7 @@
       </div>
     </div>
     <div id="load" class="load" hidden role="status" aria-live="polite">
-      <div class="load-h"><b id="loadTitle">Loading</b><span id="loadTime"></span><button id="loadClose" class="x" aria-label="Close" hidden>×</button></div>
+      <div class="load-h"><b id="loadTitle">Loading</b><span id="loadCount"></span><span id="loadTime"></span><button id="loadMin" class="x" aria-label="Hide details" title="Hide (tap again to show)">–</button><button id="loadClose" class="x" aria-label="Close" hidden>×</button></div>
       <ul id="loadSteps"></ul>
       <div class="bar"><i id="loadBar"></i></div>
     </div>
@@ -149,6 +153,6 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
-<script type="module" src="js/app.js?v=20261212c"></script>
+<script type="module" src="js/app.js?v=20261214a"></script>
 </body>
 </html>

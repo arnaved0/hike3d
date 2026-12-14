@@ -159,3 +159,13 @@ path.area-box{cursor:move}
 #eyeBtn[aria-pressed=true]{background:var(--dark);color:#fff}
 .eyecone{width:60px;height:60px;transform-origin:30px 30px;pointer-events:none}
 .timechip{display:flex;align-items:center;gap:8px;font-size:13px;padding:0 10px;min-height:36px}.timechip input{width:120px}
+
+/* loading panel can shrink to a small pill so it doesn't cover the controls */
+#loadCount{display:none;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.load.min{width:auto;padding:6px 8px 6px 12px;cursor:pointer}
+.load.min .load-h{margin:0}
+.load.min #loadSteps,.load.min .bar,.load.min #loadTime{display:none}
+.load.min #loadCount{display:inline}
+.load.min #loadMin{transform:rotate(90deg)}
+.eyebar .seg button{flex:none;white-space:nowrap}
+.eyebar .seg button[aria-pressed="true"]{background:#1f2328;color:#fff;border-color:#1f2328}

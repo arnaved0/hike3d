@@ -3,6 +3,7 @@
 // photo of the ground right around you.
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { Ground, makeHiker } from './ground.js?v=20261214b';
 
 const RAD = Math.PI / 180;
 
@@ -66,7 +67,7 @@ export class EyeFX {
     this.waterMat = new THREE.MeshStandardMaterial({ color: 0x1d3f52, roughness: 0.08, metalness: 0.15, normalMap: this.normals, normalScale: new THREE.Vector2(0.35, 0.35), envMapIntensity: 1.1 });
     this.lakeMat = this.waterMat.clone(); this.lakeMat.depthWrite = false;
     const blank = new THREE.DataTexture(new Uint8Array(4), 1, 1); blank.needsUpdate = true;
-    this.cutU = { uSea: { value: blank }, uSeaBox: { value: new THREE.Vector4() }, uLake: { value: blank }, uLakeBox: { value: new THREE.Vector4() } };
+    this.cutU = { uSea: { value: blank }, uSeaBox: { value: new THREE.Vector4() }, uLake: { value: blank }, uLakeBox: { value: new THREE.Vector4() }, uHole: { value: new THREE.Vector4() } };
     this.t0 = performance.now();
   }
 
@@ -122,6 +123,7 @@ export class EyeFX {
       mat.emissiveIntensity = k;
     }
     if (this.trees) this.trees.material.emissiveIntensity = k * 1.6;
+    this.ground?.setGlow(k);
   }
 
   // sea plus lakes: rings of [col,row] in the detailed grid
@@ -162,14 +164,19 @@ export class EyeFX {
   cut(mat) {
     if (!mat || mat.userData.cut) return;
     mat.userData.cut = true;
-    const U = this.cutU;
-    mat.onBeforeCompile = sh => {
-      Object.assign(sh.uniforms, U);
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCutP;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutP = (modelMatrix * vec4(position, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-varying vec3 vCutP; uniform sampler2D uSea; uniform vec4 uSeaBox; uniform sampler2D uLake; uniform vec4 uLakeBox;`)
-        .replace('void main() {', `void main() {
+    mat.onBeforeCompile = sh => this.injectCut(sh, true);
+    mat.customProgramCacheKey = () => 'cut2';
+    mat.needsUpdate = true;
+  }
+  // hole: also cut away the coarse terrain under the detailed ground patch
+  injectCut(sh, hole) {
+    Object.assign(sh.uniforms, this.cutU);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCutP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutP = (modelMatrix * vec4(position, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vCutP; uniform sampler2D uSea; uniform vec4 uSeaBox; uniform sampler2D uLake; uniform vec4 uLakeBox; uniform vec4 uHole;`)
+      .replace('void main() {', `void main() {
+  ${hole ? 'if (uHole.w > 0.5 && abs(vCutP.x - uHole.x) < uHole.z && abs(vCutP.z - uHole.y) < uHole.z) discard;' : ''}
   if (uSeaBox.w > 0.5 && vCutP.y < uSeaBox.z) {
     vec2 su = clamp(vec2(vCutP.x / uSeaBox.x + 0.5, 0.5 - vCutP.z / uSeaBox.y), 0.0, 1.0);
     if (texture2D(uSea, su).g > 0.5) discard;
@@ -181,9 +188,29 @@ varying vec3 vCutP; uniform sampler2D uSea; uniform vec4 uSeaBox; uniform sample
       if (L.g > 0.5) { float lvl = (floor(L.r * 255.0 + 0.5) * 256.0 + floor(L.b * 255.0 + 0.5)) / 10.0 - 1.0 + uLakeBox.z; if (vCutP.y < lvl + 0.5) discard; }
     }
   }`);
-    };
-    mat.customProgramCacheKey = () => 'cut1';
-    mat.needsUpdate = true;
+  }
+
+  // the detailed ground right around you, and the hiker for the 3rd person view
+  addGround() {
+    this.ground = new Ground(this.v, this, { mobile: this.mobile });
+    this.group.add(this.ground.group); this.ground.setGlow(this.glowK ?? 0.5);
+    this.hiker = makeHiker(); this.group.add(this.hiker);
+    return this.ground;
+  }
+  // ground height (world y) at world (x,z): the detailed patch where there is one, else the terrain
+  groundY(x, z) {
+    const v = this.v, h = this.ground?.heightAt(x, z);
+    return h ?? v.hAt((x + v.Wm / 2) / v.grid.cellM, (z + v.Dm / 2) / v.grid.cellM);
+  }
+  // trees inside the patch sit on its ground
+  fitTrees() {
+    const t = this.trees, xz = this.treeXZ; if (!t || !xz) return;
+    const m = new THREE.Matrix4();
+    for (let i = 0; i < xz.length / 2; i++) {
+      const x = xz[i * 2], z = xz[i * 2 + 1];
+      t.getMatrixAt(i, m); m.elements[13] = this.groundY(x, z) - 0.6; t.setMatrixAt(i, m);
+    }
+    t.instanceMatrix.needsUpdate = true;
   }
 
   // Trees: wherever the satellite photo is forest-green, within `radius` metres of (c,r).
@@ -228,11 +255,12 @@ varying vec3 vCutP; uniform sampler2D uSea; uniform vec4 uSeaBox; uniform sample
     const trunk = new THREE.CylinderGeometry(0.035, 0.05, 0.2, 5); trunk.translate(0, 0.1, 0);
     const geo = mergeSimple([a, b, trunk], [new THREE.Color(0x24452b), new THREE.Color(0x2d5233), new THREE.Color(0x4a3a2a)]);
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x1e3a22 });
-    const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+    const mesh = new THREE.InstancedMesh(geo, mat, spots.length), xz = this.treeXZ = new Float32Array(spots.length * 2);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), col = new THREE.Color();
     spots.forEach(([x, y, c, r, gr], i) => {
       const h = 14 + rnd() * 22, w = h * (0.75 + rnd() * 0.35);
-      p.set(x - v.Wm / 2, v.hAt(c, r) - 0.5, y - v.Dm / 2);
+      p.set(x - v.Wm / 2, this.groundY(x - v.Wm / 2, y - v.Dm / 2) - 0.6, y - v.Dm / 2);
+      xz[i * 2] = x - v.Wm / 2; xz[i * 2 + 1] = y - v.Dm / 2;
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6.28);
       s.set(w * 0.42, h, w * 0.42); m.compose(p, q, s); mesh.setMatrixAt(i, m);
       col.setHSL(0.27 + rnd() * 0.08, 0.35 + rnd() * 0.2, 0.75 + rnd() * 0.45 + (gr - 0.36)); mesh.setColorAt(i, col);
@@ -345,7 +373,8 @@ varying vec3 vCutP; uniform sampler2D uSea; uniform vec4 uSeaBox; uniform sample
     clearTimeout(this.envT);
     v.scene.remove(this.sky); this.sky.geometry.dispose(); this.sky.material.dispose();
     v.world.remove(this.group);
-    this.trees?.geometry.dispose(); this.detail?.geometry.dispose();
+    this.trees?.geometry.dispose(); this.detail?.geometry.dispose(); this.ground?.dispose();
+    this.hiker?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
     for (const m of this.waterMeshes || []) m.geometry.dispose();
     this.sea?.material.dispose(); this.seaMask?.dispose(); this.lakeMat.dispose(); this.lakeTex?.dispose();
     for (const m of [v.terrain, v.far]) if (m?.material?.userData.cut) { m.material.onBeforeCompile = () => {}; m.material.customProgramCacheKey = () => ''; m.material.userData.cut = false; m.material.needsUpdate = true; }
